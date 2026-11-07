@@ -451,7 +451,7 @@ body:has(dialog[open]) .topbar { -webkit-app-region: no-drag; }
 .chat.fresh .scroll-down { display: none; }
 /* the timeline, on the right of the chat beside the scrollbar: one block per turn, as tall as its answer (see makeTimeline) */
 .timeline {
-  position: absolute; right: 12px; top: calc(var(--under-bar) + 20px); bottom: calc(var(--composer-h, 130px) + 14px); z-index: 4;
+  position: absolute; right: 12px; top: calc(var(--under-bar) + 20px); bottom: 12px; z-index: 6; /* (down to the window's edge, beside the input and above its blur: the input stops 30px short of the edge) */
   display: flex; flex-direction: column; gap: 2px; width: 16px; overflow: hidden;
 }
 .chat.fresh .timeline { display: none; }

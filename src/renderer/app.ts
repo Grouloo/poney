@@ -214,7 +214,7 @@ function makeTimeline(root: HTMLElement, t: HTMLElement) {
     }
     turns.forEach((m, i) => {
       const b = bar.children[i] as HTMLElement;
-      b.style.flexBasis = `${(sizes[i] * 1.5).toFixed(1)}px`; // (and shrunk alike when they no longer fit)
+      b.style.flex = `${sizes[i].toFixed(1)} 1 ${(sizes[i] * 1.5).toFixed(1)}px`; // (grown or shrunk alike to fill the bar's height)
       b.dataset.tip = `${i + 1}. ${m.dataset.prompt ?? m.querySelector('.bubble')?.textContent?.trim().slice(0, 160) ?? ''}`;
     });
     light();
