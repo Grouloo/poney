@@ -25,7 +25,10 @@ export interface AppAlert {
 export interface SessionView {
   events: AgentEvent[];
   running: boolean;
-  partial: { id: number; text: string; thinking: string } | null;
+  // (the answer being written, with its token counts and when its first token came: the counters go on where they were)
+  partial: { id: number; text: string; thinking: string; pieces: number; thinkPieces: number; firstAt: number | null } | null;
+  workingSince: number | null; // (when the turn under way started: its timer goes on from there)
+  modelStatus: string; // (what the call waits for: its turn, the model being loaded)
   approvals: SessionApproval[];
   memory: string[];
   draft: string;

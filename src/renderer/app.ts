@@ -366,14 +366,14 @@ const CHEV_LEFT = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" st
 const CHEV_RIGHT = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>';
 const STOP_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.6" fill="currentColor"/></svg>';
 for (const p of panes) p.sendBtn.innerHTML = SEND_ICON;
-function setRunning(v: boolean) {
+function setRunning(v: boolean, since?: number | null) {
   running = v;
   chat.classList.toggle('running', v); // hides the "edit message" buttons
   sendBtn.innerHTML = v ? STOP_ICON : SEND_ICON;
   sendBtn.dataset.tip = v ? 'Arrêter' : 'Envoyer (Entrée)';
   sendBtn.setAttribute('aria-label', v ? 'Arrêter' : 'Envoyer');
   sendBtn.classList.toggle('stop', v);
-  if (v) startRunTimer();
+  if (v) startRunTimer(since);
   else {
     stopRunTimer();
     $('status').textContent = '';
@@ -2083,8 +2083,9 @@ function liveGenText() {
 
 // Live timer for the whole answer, in the status line.
 let runTimer: Pane['runTimer'];
-function startRunTimer() {
-  const t0 = performance.now();
+/** since: when the turn started (Date.now()), for a turn under way found again; else now. */
+function startRunTimer(since?: number | null) {
+  const t0 = performance.now() - (since ? Math.max(0, Date.now() - since) : 0);
   const p = pane;
   clearInterval(runTimer);
   const tick = () => inPane(p, () => {
@@ -4196,9 +4197,16 @@ function showSession(view: SessionView) {
     if (p.thinking) onEvent({ type: 'delta', id: p.id, kind: 'thinking', text: p.thinking });
     if (p.text) onEvent({ type: 'delta', id: p.id, kind: 'text', text: p.text });
     const b = bubbles.get(p.id);
-    if (b) b.drawnBefore = true; // (written while another conversation was shown)
+    if (b) {
+      b.drawnBefore = true; // (written while another conversation was shown)
+      // (its counters as they were, not from the pieces redrawn at once)
+      b.pieces = p.pieces;
+      b.thinkPieces = p.thinkPieces;
+      if (p.firstAt) b.firstAt = performance.now() - Math.max(0, Date.now() - p.firstAt);
+    }
   }
-  setRunning(Boolean(view.running));
+  modelStatus = view.running ? view.modelStatus : '';
+  setRunning(Boolean(view.running), view.workingSince);
   if (view.askDraft) askDrafts.set(view.askDraft.key, view.askDraft);
   for (const req of view.approvals || []) onApproval(req);
   // A questionnaire left unanswered when the app was closed: asked again, where it was left.
@@ -4312,8 +4320,18 @@ async function openAside(id: string | null, side: Side, project?: string) {
  * A pane closed: the other one takes the whole room, and the conversation goes back to the
  * sidebar as a card of its own. keepPair: the pair is only put aside (its card shows it again).
  */
+// (while a pane closes: the list, refreshed meanwhile, would see two panes and no pair shown, and make the pair again)
+let closingPane = false;
 async function closePane(p: Pane, { keepPair = false } = {}) {
   if (!split) return;
+  closingPane = true;
+  try {
+    await closeThePane(p, keepPair);
+  } finally {
+    closingPane = false;
+  }
+}
+async function closeThePane(p: Pane, keepPair: boolean) {
   if (!keepPair) pairs = pairs.filter((x) => x !== shownPair);
   shownPair = null;
   savePairs();
@@ -4434,7 +4452,7 @@ const savePairs = () => { window.api.setPairs(pairs, shownPair?.left ?? null).ca
 
 /** The pair shown follows the panes: one replaced, it changes; another pair that had one of them comes apart. */
 function syncPair() {
-  if (!split) return;
+  if (!split || closingPane) return;
   const left = sessionOf(leftPane);
   const right = sessionOf(otherPane(leftPane));
   if (!left || !right) return;
@@ -4452,9 +4470,16 @@ const putPairAside = () => closePane(otherPane(focused), { keepPair: true });
 /** A pair in the split view (the one shown before put aside), the pane of `focusOn` worked in. */
 async function showPair(pr: ConversationPair, focusOn?: string) {
   await putPairAside();
-  if ((await openConversation(pr.left)) === false) return;
+  // (one of them cannot be opened: the pair comes apart, and the other one shows alone)
+  const breakUp = () => { pairs = pairs.filter((x) => x !== pr); savePairs(); refreshConversations(); };
+  if ((await openConversation(pr.left)) === false) {
+    breakUp();
+    await openConversation(pr.right);
+    return;
+  }
   splitAt = pr.at;
   await openAside(pr.right, 'right');
+  if (!split) return breakUp();
   if (focusOn === pr.left) focusPane(leftPane);
 }
 

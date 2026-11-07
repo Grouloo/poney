@@ -299,6 +299,22 @@ test('stopped before its process starts, a model never starts it', async () => {
   assert.equal(spawned.length, 0);
 });
 
+test('a call stopped while its model loads ends at once, and the model goes on loading for the next', async () => {
+  const { engine, spawned } = fakeEngine({ cacheDir: await tmp() });
+  let found = null as ((path: string) => void) | null;
+  engine.binary = () => new Promise((resolve) => { found = resolve; });
+  const stop = new AbortController();
+  const lease = engine.acquire({ model: model('a'), numCtx: 8000, signal: stop.signal });
+  while (!found) await flush();
+  stop.abort();
+  await assert.rejects(lease);
+  assert.equal(engine.gate.running, 0);
+  found('/bin/llama-server');
+  (await engine.acquire({ model: model('a'), numCtx: 8000 })).release();
+  assert.equal(spawned.length, 1);
+  await engine.shutdown();
+});
+
 // ---------- installing ----------
 test('the engine is installed once, and only if it matches its digest', async () => {
   const work = await tmp();

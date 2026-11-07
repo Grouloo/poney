@@ -245,7 +245,7 @@ export class ModelEngine {
     try {
       s.onStatus = onStatus;
       if (s.state === 'loading') onStatus?.('Chargement du modèle…');
-      await s.ready;
+      await untilAborted(s.ready ?? Promise.resolve(), signal); // (stopped meanwhile: the call ends at once, the model goes on loading for the next)
     } catch (e) {
       done();
       throw e;
@@ -409,4 +409,16 @@ export class ModelEngine {
   status() {
     return [...this.servers.values()].map((s) => ({ id: s.model.id, state: s.state, active: s.active, slots: s.slots, numCtx: s.numCtx, memory: s.memory, pid: s.proc?.pid ?? null }));
   }
+}
+
+/** The promise, or a rejection as soon as the signal aborts. */
+function untilAborted<T>(p: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return p;
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error('aborted'));
+  let onAbort = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason ?? new Error('aborted'));
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  return Promise.race([p, aborted]).finally(() => signal.removeEventListener('abort', onAbort));
 }

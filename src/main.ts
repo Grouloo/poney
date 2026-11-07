@@ -188,6 +188,7 @@ class Session {
   choice: Choice;
   draftTimer?: NodeJS.Timeout;
   workingSince: number | null;
+  modelStatus: string;
   sleeping: boolean;
   usedAt: number;
   lastAnswer: string;
@@ -209,6 +210,7 @@ class Session {
     // The model of this conversation: { engine: 'local' | 'claude' | 'antigravity', model, effort, mode }.
     this.choice = conv ? conv.choice ?? { engine: 'local', model: null } : { ...(settings.lastChoice ?? { engine: 'local', model: null }) };
     this.workingSince = null; // when the turn under way started
+    this.modelStatus = ''; // what its call waits for (the model being loaded…), for the window coming back
     this.sleeping = false; // its turn under way waits for a background task
     this.usedAt = Date.now();
     this.lastAnswer = ''; // of the turn under way: what the notification of its end says
@@ -285,14 +287,22 @@ class Session {
     }
     // The answer being written, to draw it again when the user comes back mid-generation.
     if (!ev.agentId) {
-      if (ev.type === 'assistant_start') this.partial = { id: ev.id, text: '', thinking: '' };
-      else if (ev.type === 'delta' && this.partial?.id === ev.id && ev.kind !== 'tool') this.partial[ev.kind === 'thinking' ? 'thinking' : 'text'] += ev.text;
-      else if (ev.type === 'assistant_end') this.partial = null;
+      if (ev.type === 'assistant_start') this.partial = { id: ev.id, text: '', thinking: '', pieces: 0, thinkPieces: 0, firstAt: null };
+      else if (ev.type === 'delta' && this.partial?.id === ev.id) {
+        // (counted as the window counts them: one streamed piece ≈ one token)
+        const p = this.partial;
+        p.pieces++;
+        p.firstAt ??= Date.now();
+        if (ev.kind === 'thinking' && !ev.summary) p.thinkPieces++;
+        if (ev.kind !== 'tool') p[ev.kind === 'thinking' ? 'thinking' : 'text'] += ev.text;
+      } else if (ev.type === 'assistant_end') this.partial = null;
+      if (ev.type === 'model_status') this.modelStatus = ev.text;
     }
     if (shown(this)) send('agent:event', { ...ev, session: this.key });
     if (!ev.agentId && ev.type === 'final') this.lastAnswer = ev.text;
     if (!ev.agentId && ev.type === 'error') this.lastError = ev.message;
     if (ev.type === 'turn_start') this.lastAnswer = this.lastError = '';
+    if (ev.type === 'turn_start' || ev.type === 'turn_end') this.modelStatus = '';
     if (ev.type === 'turn_end') this.alertEnd(ev.reason);
     if (ev.type === 'turn_start' || ev.type === 'turn_end') {
       this.finished = ev.type === 'turn_end';
@@ -549,6 +559,8 @@ function sessionView(s: Session): SessionView {
     events: s.conv?.events ?? [],
     running: s.running,
     partial: s.partial,
+    workingSince: s.running ? s.workingSince : null,
+    modelStatus: s.running ? s.modelStatus : '',
     approvals: [...s.approvals.values()].map(({ req }) => ({ ...req, session: s.key })),
     // (from the agent, not the transcript: notes added before the first message left no event there)
     memory: s.agent?.memory ?? s.conv?.memory ?? [],
