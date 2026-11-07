@@ -173,6 +173,56 @@ for (const p of panes) {
   }, true);
   new MutationObserver(update).observe(p.transcript, { childList: true, subtree: true, characterData: true });
   new ResizeObserver(update).observe(p.transcript);
+  makeTimeline(p.root, p.transcript);
+}
+
+// On the left of the chat, a timeline of the conversation: one block per turn (the request and
+// its answer), as tall as the answer is long. A click goes to the request, hovering shows its
+// beginning, and the turn being read is lit.
+function makeTimeline(root: HTMLElement, t: HTMLElement) {
+  const bar = root.appendChild(div('timeline'));
+  bar.setAttribute('aria-label', 'Tours de la conversation');
+  let turns: HTMLElement[] = [];
+  const turnOf = (top: number) => {
+    let i = 0;
+    while (i + 1 < turns.length && turns[i + 1].offsetTop <= top) i++;
+    return i;
+  };
+  const light = () => {
+    const at = turnOf(t.scrollTop + t.clientHeight / 3);
+    [...bar.children].forEach((b, i) => b.classList.toggle('current', i === at));
+  };
+  const build = () => {
+    turns = [...t.querySelectorAll<HTMLElement>(':scope > .msg.user')];
+    bar.classList.toggle('hidden', turns.length < 2);
+    // (each answer's length: what follows the request up to the next one, its square root so a long answer doesn't crush the others)
+    const sizes = turns.map((m) => {
+      let n = 0;
+      for (let e = m.nextElementSibling; e && !(e.matches('.msg.user')); e = e.nextElementSibling) n += e.textContent?.length ?? 0;
+      return Math.sqrt(n + 40);
+    });
+    while (bar.childElementCount > turns.length) bar.lastElementChild!.remove();
+    while (bar.childElementCount < turns.length) {
+      const b = bar.appendChild(document.createElement('button'));
+      b.type = 'button';
+      b.className = 'turn';
+      b.dataset.tipSide = '';
+      b.onclick = () => {
+        following.set(t, false);
+        t.scrollTo({ top: turns[[...bar.children].indexOf(b)].offsetTop - parseFloat(getComputedStyle(t).paddingTop) + 4, behavior: calm ? 'auto' : 'smooth' });
+      };
+    }
+    turns.forEach((m, i) => {
+      const b = bar.children[i] as HTMLElement;
+      b.style.flexBasis = `${(sizes[i] * 1.5).toFixed(1)}px`; // (and shrunk alike when they no longer fit)
+      b.dataset.tip = `${i + 1}. ${m.dataset.prompt ?? m.querySelector('.bubble')?.textContent?.trim().slice(0, 160) ?? ''}`;
+    });
+    light();
+  };
+  // (rebuilt at most twice a second: while an answer is written, the transcript changes at each token)
+  let timer: Timer | undefined;
+  new MutationObserver(() => { timer ??= setTimeout(() => { timer = undefined; build(); }, 500); }).observe(t, { childList: true, subtree: true, characterData: true });
+  t.addEventListener('scroll', () => requestAnimationFrame(light), { passive: true });
 }
 let pane = panes[0]; // the pane worked in
 let focused = panes[0]; // the pane the user works in
@@ -1179,6 +1229,7 @@ function addUserMessage(text: string, turnId?: string) {
   if (!target) planBlock = null; // a plan is the plan of one request
   const m = div('msg user');
   const { body, skills, files } = splitMessage(text);
+  m.dataset.prompt = body.trim().replace(/\s+/g, ' ').slice(0, 160) || skills.concat(files).join(', '); // (the turn's tooltip, in the timeline)
   const bubble = m.appendChild(div('bubble'));
   fillUserBubble(bubble, body);
   if (skills.length || files.length) {

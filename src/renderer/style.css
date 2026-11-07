@@ -449,6 +449,21 @@ body:has(dialog[open]) .topbar { -webkit-app-region: no-drag; }
 .scroll-down:hover { background: color-mix(in srgb, var(--accent-2) 22%, var(--sheet-solid)); }
 .scroll-down svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .chat.fresh .scroll-down { display: none; }
+/* the timeline, on the left of the chat: one block per turn, as tall as its answer (see makeTimeline) */
+.timeline {
+  position: absolute; left: 4px; top: calc(var(--under-bar) + 20px); bottom: calc(var(--composer-h, 130px) + 14px); z-index: 4;
+  display: flex; flex-direction: column; gap: 2px; width: 16px; overflow: hidden;
+}
+.chat.fresh .timeline { display: none; }
+.timeline .turn { flex: 0 1 auto; min-height: 3px; width: 100%; padding: 0; border: none; background: none; cursor: pointer; position: relative; }
+.timeline .turn::before {
+  content: ''; position: absolute; inset: 0 5px; border-radius: 3px;
+  background: color-mix(in srgb, var(--muted) 35%, transparent); transition: background 0.15s, inset 0.15s;
+}
+.timeline .turn:hover::before { inset: 0 3px; background: color-mix(in srgb, var(--muted) 70%, transparent); }
+.timeline .turn.current::before { background: var(--accent); }
+.timeline .turn:focus-visible { outline: none; }
+.timeline .turn:focus-visible::before { box-shadow: 0 0 0 2px var(--accent); }
 .composer-box.drop-attach { border-color: var(--accent-2); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-2) 35%, transparent); }
 #input { resize: none; border: none; outline: none; background: transparent; max-height: 220px; padding: 6px; overflow-y: hidden; }
 /* Two lines under the input: tool switches, then context gauge and agent status. */
