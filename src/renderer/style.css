@@ -449,9 +449,9 @@ body:has(dialog[open]) .topbar { -webkit-app-region: no-drag; }
 .scroll-down:hover { background: color-mix(in srgb, var(--accent-2) 22%, var(--sheet-solid)); }
 .scroll-down svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .chat.fresh .scroll-down { display: none; }
-/* the timeline, on the left of the chat: one block per turn, as tall as its answer (see makeTimeline) */
+/* the timeline, on the right of the chat beside the scrollbar: one block per turn, as tall as its answer (see makeTimeline) */
 .timeline {
-  position: absolute; left: 4px; top: calc(var(--under-bar) + 20px); bottom: calc(var(--composer-h, 130px) + 14px); z-index: 4;
+  position: absolute; right: 12px; top: calc(var(--under-bar) + 20px); bottom: calc(var(--composer-h, 130px) + 14px); z-index: 4;
   display: flex; flex-direction: column; gap: 2px; width: 16px; overflow: hidden;
 }
 .chat.fresh .timeline { display: none; }

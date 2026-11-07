@@ -176,7 +176,7 @@ for (const p of panes) {
   makeTimeline(p.root, p.transcript);
 }
 
-// On the left of the chat, a timeline of the conversation: one block per turn (the request and
+// On the right of the chat, beside its scrollbar, a timeline of the conversation: one block per turn (the request and
 // its answer), as tall as the answer is long. A click goes to the request, hovering shows its
 // beginning, and the turn being read is lit.
 function makeTimeline(root: HTMLElement, t: HTMLElement) {
@@ -206,7 +206,7 @@ function makeTimeline(root: HTMLElement, t: HTMLElement) {
       const b = bar.appendChild(document.createElement('button'));
       b.type = 'button';
       b.className = 'turn';
-      b.dataset.tipSide = '';
+      b.dataset.tipSide = 'left';
       b.onclick = () => {
         following.set(t, false);
         t.scrollTo({ top: turns[[...bar.children].indexOf(b)].offsetTop - parseFloat(getComputedStyle(t).paddingTop) + 4, behavior: calm ? 'auto' : 'smooth' });
@@ -3474,7 +3474,7 @@ function showTip(el: HTMLElement) {
   const t = tip.getBoundingClientRect();
   const top = side ? Math.max(6, Math.min(r.top, innerHeight - t.height - 6))
     : r.top - t.height - 8 >= 4 ? r.top - t.height - 8 : r.bottom + 8; // above, else below
-  const left = side ? r.right + 8 : Math.max(6, Math.min(r.left + r.width / 2 - t.width / 2, innerWidth - t.width - 6));
+  const left = side ? (el.dataset.tipSide === 'left' ? r.left - t.width - 8 : r.right + 8) : Math.max(6, Math.min(r.left + r.width / 2 - t.width / 2, innerWidth - t.width - 6));
   tip.style.top = `${top}px`;
   tip.style.left = `${left}px`;
 }
