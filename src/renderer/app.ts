@@ -4377,7 +4377,7 @@ splitDivider.ondblclick = () => { splitAt = 0.5; applySplitAt(); syncPair(); };
 
 // The two titles, at the top of the window above their panes.
 const splitHeads = new Map(panes.map((p) => {
-  const head = $('splitHeads').appendChild(div('conv-head split-head', '<span class="head-project"></span><span class="head-title"></span><button class="head-settings" type="button" aria-label="Paramètres de la conversation"></button><button class="head-close" type="button" aria-label="Fermer">✕</button>'));
+  const head = $('splitHeads').appendChild(div('conv-head split-head', '<span class="head-project"></span><span class="head-title"></span><button class="head-rename hidden" type="button">✎</button><button class="head-settings" type="button" aria-label="Paramètres de la conversation"></button><button class="head-close" type="button" aria-label="Fermer">✕</button>'));
   const settingsBtn = head.querySelector<HTMLElement>('.head-settings')!;
   settingsBtn.innerHTML = $('convSettingsBtn').querySelector('svg')!.outerHTML;
   settingsBtn.dataset.tip = 'Étapes et prompt système de cette conversation';
@@ -4386,6 +4386,9 @@ const splitHeads = new Map(panes.map((p) => {
   head.querySelector<HTMLElement>('.head-close')!.onclick = (e) => { e.stopPropagation(); closePane(p); };
   head.addEventListener('mousedown', () => focusPane(p));
   head.querySelector<HTMLElement>('.head-title')!.ondblclick = () => { focusPane(p); renameCurrent(); };
+  const rename = head.querySelector<HTMLElement>('.head-rename')!;
+  rename.dataset.tip = renameTip();
+  rename.onclick = (e) => { e.stopPropagation(); focusPane(p); renameCurrent(); };
   return [p, head];
 }));
 const splitHead = (p: Pane) => splitHeads.get(p)!;
@@ -4397,6 +4400,7 @@ function renderSplitHeads() {
   for (const p of panes) {
     inPane(p, () => fillHead(splitHead(p)));
     splitHead(p).classList.toggle('focused', p === focused);
+    splitHead(p).querySelector('.head-rename')!.classList.toggle('hidden', !lastConversations.some((x) => x.id === sessionOf(p)));
   }
   placeHeads();
 }
