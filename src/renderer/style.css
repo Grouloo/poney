@@ -452,15 +452,15 @@ body:has(dialog[open]) .topbar { -webkit-app-region: no-drag; }
 /* the timeline, on the right of the chat beside the scrollbar: one block per turn, as tall as its answer (see makeTimeline) */
 .timeline {
   position: absolute; right: 12px; top: calc(var(--under-bar) + 20px); bottom: 12px; z-index: 6; /* (down to the window's edge, beside the input and above its blur: the input stops 30px short of the edge) */
-  display: flex; flex-direction: column; gap: 2px; width: 16px; overflow: hidden;
+  display: flex; flex-direction: column; gap: 2px; width: 20px; overflow: hidden;
 }
 .chat.fresh .timeline { display: none; }
 .timeline .turn { flex: 0 1 auto; min-height: 3px; width: 100%; padding: 0; border: none; background: none; cursor: pointer; position: relative; }
 .timeline .turn::before {
-  content: ''; position: absolute; inset: 0 5px; border-radius: 3px;
+  content: ''; position: absolute; inset: 0 6px; border-radius: 3px;
   background: color-mix(in srgb, var(--muted) 35%, transparent); transition: background 0.15s, inset 0.15s;
 }
-.timeline .turn:hover::before { inset: 0 3px; background: color-mix(in srgb, var(--muted) 70%, transparent); }
+.timeline .turn:hover::before { inset: 0 4px; background: color-mix(in srgb, var(--muted) 70%, transparent); }
 .timeline .turn.current::before { background: var(--text); }
 .timeline .turn:focus-visible { outline: none; }
 .timeline .turn:focus-visible::before { box-shadow: 0 0 0 2px var(--muted); }
