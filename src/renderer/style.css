@@ -455,11 +455,12 @@ body:has(dialog[open]) .topbar { -webkit-app-region: no-drag; }
   display: flex; flex-direction: column; gap: 2px; width: 20px; overflow: hidden;
 }
 .chat.fresh .timeline { display: none; }
-.timeline .turn { flex: 0 1 auto; min-height: 3px; width: 100%; padding: 0; border: none; background: none; cursor: pointer; position: relative; }
+.timeline .turn { flex: 0 1 0px; min-height: 3px; transition: flex-basis 0.35s cubic-bezier(0.22, 1, 0.36, 1); width: 100%; padding: 0; border: none; background: none; cursor: pointer; position: relative; }
 .timeline .turn::before {
   content: ''; position: absolute; inset: 0 6px; border-radius: 3px;
   background: color-mix(in srgb, var(--muted) 35%, transparent); transition: background 0.15s, inset 0.15s;
 }
+.timeline.instant .turn { transition: none; } /* (another conversation: drawn at once) */
 .timeline .turn:hover::before { inset: 0 4px; background: color-mix(in srgb, var(--muted) 70%, transparent); }
 .timeline .turn.current::before { background: var(--text); }
 .timeline .turn:focus-visible { outline: none; }

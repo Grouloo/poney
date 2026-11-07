@@ -179,10 +179,13 @@ for (const p of panes) {
 // On the right of the chat, beside its scrollbar, a timeline of the conversation: one block per turn (the request and
 // its answer), as tall as the answer is long. A click goes to the request, hovering shows its
 // beginning, and the turn being read is lit.
+const TURN_MAX_PX = 80; // (the longest answer's block: a short conversation does not take the whole height)
 function makeTimeline(root: HTMLElement, t: HTMLElement) {
   const bar = root.appendChild(div('timeline'));
   bar.setAttribute('aria-label', 'Tours de la conversation');
   let turns: HTMLElement[] = [];
+  let sizes: number[] = [];
+  let first: HTMLElement | undefined; // (another first request: another conversation, drawn without transitions)
   const turnOf = (top: number) => {
     let i = 0;
     while (i + 1 < turns.length && turns[i + 1].offsetTop <= top) i++;
@@ -192,36 +195,51 @@ function makeTimeline(root: HTMLElement, t: HTMLElement) {
     const at = turnOf(t.scrollTop + t.clientHeight / 3);
     [...bar.children].forEach((b, i) => b.classList.toggle('current', i === at));
   };
+  // Heights in pixels, so that they can move: in proportion to the answers, filling the bar at most, the longest at most TURN_MAX_PX.
+  const place = () => {
+    const room = bar.clientHeight - 2 * (sizes.length - 1);
+    if (!sizes.length || room <= 0) return; // (hidden: placed when it shows, by its resize)
+    const scale = Math.min(room / sizes.reduce((a, b) => a + b, 0), TURN_MAX_PX / Math.max(...sizes));
+    sizes.forEach((size, i) => { (bar.children[i] as HTMLElement).style.flexBasis = `${(size * scale).toFixed(1)}px`; }); // (below 3px, shrunk alike)
+  };
   const build = () => {
     turns = [...t.querySelectorAll<HTMLElement>(':scope > .msg.user')];
     bar.classList.toggle('hidden', turns.length < 2);
+    const instant = turns[0] !== first;
+    first = turns[0];
+    bar.classList.toggle('instant', instant);
     // (each answer's length: what follows the request up to the next one, its square root so a long answer doesn't crush the others)
-    const sizes = turns.map((m) => {
+    sizes = turns.map((m) => {
       let n = 0;
       for (let e = m.nextElementSibling; e && !(e.matches('.msg.user')); e = e.nextElementSibling) n += e.textContent?.length ?? 0;
       return Math.sqrt(n + 40);
     });
     while (bar.childElementCount > turns.length) bar.lastElementChild!.remove();
+    let added = false;
     while (bar.childElementCount < turns.length) {
       const b = bar.appendChild(document.createElement('button'));
       b.type = 'button';
       b.className = 'turn';
       b.dataset.tipSide = 'left';
+      b.style.flexBasis = '0px'; // (a new turn grows from nothing)
       b.onclick = () => {
         following.set(t, false);
         t.scrollTo({ top: turns[[...bar.children].indexOf(b)].offsetTop - parseFloat(getComputedStyle(t).paddingTop) + 4, behavior: calm ? 'auto' : 'smooth' });
       };
+      added = true;
     }
+    if (added && !instant) void bar.offsetHeight; // (their height of nothing laid out, for the transition to start from it)
     turns.forEach((m, i) => {
-      const b = bar.children[i] as HTMLElement;
-      b.style.flex = `${sizes[i].toFixed(1)} 1 ${(sizes[i] * 1.5).toFixed(1)}px`; // (grown or shrunk alike to fill the bar's height)
-      b.dataset.tip = `${i + 1}. ${m.dataset.prompt ?? m.querySelector('.bubble')?.textContent?.trim().slice(0, 160) ?? ''}`;
+      (bar.children[i] as HTMLElement).dataset.tip = `${i + 1}. ${m.dataset.prompt ?? m.querySelector('.bubble')?.textContent?.trim().slice(0, 160) ?? ''}`;
     });
+    place();
+    if (instant) { void bar.offsetHeight; bar.classList.remove('instant'); }
     light();
   };
   // (rebuilt at most twice a second: while an answer is written, the transcript changes at each token)
   let timer: Timer | undefined;
   new MutationObserver(() => { timer ??= setTimeout(() => { timer = undefined; build(); }, 500); }).observe(t, { childList: true, subtree: true, characterData: true });
+  new ResizeObserver(place).observe(bar);
   t.addEventListener('scroll', () => requestAnimationFrame(light), { passive: true });
 }
 let pane = panes[0]; // the pane worked in
