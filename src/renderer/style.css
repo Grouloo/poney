@@ -157,6 +157,7 @@ body:has(dialog[open]) .topbar { -webkit-app-region: no-drag; }
 /* (its scrollbar's place is always kept, and kept beside the input too: the two have the same edges) */
 #transcript { flex: 1; overflow-y: scroll; padding: calc(var(--under-bar) + 20px) 0 calc(var(--composer-h, 130px) + 14px); }
 #transcript::-webkit-scrollbar-track { margin-top: var(--under-bar); }
+#transcript::after { content: ''; display: block; height: var(--room, 0px); } /* (room for the answer to the message sent) */
 #transcript > * { max-width: 860px; margin-left: auto; margin-right: auto; padding: 0 20px; }
 .empty { text-align: center; color: var(--muted); }
 .empty h1 { color: var(--text); font-weight: 600; font-size: 26px; }
@@ -922,6 +923,7 @@ img.proj-icon { width: 1.15em; height: 1.15em; object-fit: contain; vertical-ali
 }
 .viewer-head { display: flex; align-items: center; gap: 4px; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--border); }
 .viewer-head > button { flex: none; }
+.viewer-head .ctx-svg { display: block; width: 15px; height: 15px; } /* (the edit button's icon: a menu's, sized there by its menu only) */
 @container (max-width: 500px) { #viewerInfo { display: none; } } /* (one row: the file's size goes first) */
 .viewer-path { flex: 1; min-width: 0; font-family: var(--mono); font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 .viewer-head .tag { font-size: 12px; color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 0 6px; white-space: nowrap; }

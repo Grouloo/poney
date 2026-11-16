@@ -138,6 +138,37 @@ function makePane(root: HTMLElement): Pane {
 // Whether a transcript follows the answer being written: it stops at the user's first move up, and
 // starts again at the very end (a band of a few lines kept pulling back whoever tried to leave it).
 const following = new WeakMap<HTMLElement, boolean>();
+// A message just sent goes to the top of the view, with room below it for its answer: the view
+// stays there while the answer is written (it does not follow it). The room shrinks as the answer
+// fills it: once longer than the view, there is none.
+const anchors = new WeakMap<HTMLElement, HTMLElement>(); // (a transcript → its message given room)
+/** The room below the message sent: an empty space after the conversation (`--room`). */
+function fitRoom(t: HTMLElement): number {
+  const old = parseFloat(t.style.getPropertyValue('--room')) || 0;
+  const msg = anchors.get(t);
+  const last = t.lastElementChild;
+  let room = 0;
+  if (msg?.isConnected && last instanceof HTMLElement) {
+    const css = getComputedStyle(t);
+    const top = msg.offsetTop - parseFloat(css.paddingTop); // (where the view starts with the message at its top)
+    const end = last.offsetTop + last.offsetHeight + parseFloat(css.paddingBottom); // (the conversation, without the room)
+    room = Math.max(0, Math.ceil(top + t.clientHeight - end));
+  }
+  if (room !== old) t.style.setProperty('--room', `${room}px`);
+  return room;
+}
+/** A message sent: at the top of the view, with room below it, and the view stays there. */
+function giveRoom(t: HTMLElement, msg: HTMLElement) {
+  anchors.set(t, msg);
+  following.set(t, false);
+  fitRoom(t);
+  t.scrollTo({ top: msg.offsetTop - parseFloat(getComputedStyle(t).paddingTop), behavior: 'smooth' });
+}
+/** Another conversation drawn: no room. */
+function dropRoom(t: HTMLElement) {
+  anchors.delete(t);
+  fitRoom(t);
+}
 const panes = [makePane(firstChat), makePane(secondChat)];
 // Away from the end of the conversation: a round ↓ above the input brings it back, scrolling.
 for (const p of panes) {
@@ -146,7 +177,10 @@ for (const p of panes) {
   btn.className = 'scroll-down';
   btn.setAttribute('aria-label', 'Revenir en bas de la conversation');
   btn.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10m0 0-4-4m4 4 4-4"/></svg>';
-  btn.onclick = () => p.transcript.scrollTo({ top: p.transcript.scrollHeight, behavior: 'smooth' });
+  btn.onclick = () => {
+    anchors.delete(p.transcript); // (back to the end: the view follows the answer again)
+    p.transcript.scrollTo({ top: p.transcript.scrollHeight, behavior: 'smooth' });
+  };
   let queued = false;
   const update = () => {
     if (queued) return;
@@ -159,20 +193,27 @@ for (const p of panes) {
   };
   // (at the end, it stays there when an image finishes loading and the conversation grows)
   let atEnd = true;
+  // (after a message sent, only the user's own move to the end makes the view follow again:
+  // not the browser's, as the room left for the answer runs out)
+  let moved = 0;
+  for (const type of ['wheel', 'pointerdown', 'keydown', 'touchmove']) p.transcript.addEventListener(type, () => { moved = performance.now(); }, { passive: true });
   p.transcript.addEventListener('scroll', () => {
     const t = p.transcript;
     const gap = t.scrollHeight - t.scrollTop - t.clientHeight;
     atEnd = gap < 40;
-    following.set(t, gap < 8);
+    // (at the end only through the room left for the answer: the view does not follow it)
+    const mine = !anchors.has(t) || performance.now() - moved < 600;
+    following.set(t, gap < 8 && fitRoom(t) === 0 && mine);
     update();
   }, { passive: true });
   p.transcript.addEventListener('wheel', (e) => { if (e.deltaY < 0) following.set(p.transcript, false); }, { passive: true });
   p.transcript.addEventListener('load', () => {
-    if (atEnd) p.transcript.scrollTop = p.transcript.scrollHeight;
+    if (atEnd && following.get(p.transcript) !== false) p.transcript.scrollTop = p.transcript.scrollHeight;
     update();
   }, true);
-  new MutationObserver(update).observe(p.transcript, { childList: true, subtree: true, characterData: true });
-  new ResizeObserver(update).observe(p.transcript);
+  // (the room follows the answer's length, before the change is painted)
+  new MutationObserver(() => { fitRoom(p.transcript); update(); }).observe(p.transcript, { childList: true, subtree: true, characterData: true });
+  new ResizeObserver(() => { fitRoom(p.transcript); update(); }).observe(p.transcript);
   makeTimeline(p.root, p.transcript);
 }
 
@@ -300,7 +341,7 @@ for (const p of panes) {
   new ResizeObserver(() => inPane(p, () => {
     const atEnd = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 40;
     fitComposer();
-    if (atEnd) transcript.scrollTop = transcript.scrollHeight;
+    if (atEnd && following.get(transcript) !== false) transcript.scrollTop = transcript.scrollHeight;
   })).observe(p.composer);
 }
 // (and under the top bar, which blurs it as it passes: --topbar-h is the bar's height)
@@ -1288,7 +1329,8 @@ function addUserMessage(text: string, turnId?: string) {
     m.appendChild(btn);
   }
   add(m);
-  scrollDown(true); // (the user's own message: to its answer)
+  if (replaying || target) scrollDown(true);
+  else giveRoom(transcript, m); // (sent now: at the top of the view, room for its answer below)
   return m;
 }
 
@@ -1441,6 +1483,7 @@ function replayTranscript(events: AgentEvent[]) {
   planBlock = null;
   renderMemory([]); // (same for the memory)
   transcript.innerHTML = '';
+  dropRoom(transcript);
   chat.classList.remove('fresh');
   bubbles.clear();
   cards.clear();

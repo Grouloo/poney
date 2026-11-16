@@ -150,7 +150,7 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
   title, linked from icon to icon. The icon shimmers while the step runs, turns yellow while it waits for you, red
   when it failed. A click opens what it read and wrote. The app's own warnings (an assessment it could not read, an
   answer refused) are rows too, under the step they are about. Streamed text, new steps and the sent message fade in.
-- **Scrolling**: the view follows the answer until you scroll up once.
+- **Scrolling**: a message sent goes to the top of the view, with empty room below it for its answer; the view stays there while the answer is written, and follows it only once you scroll to its end yourself (or with the round ↓ button).
 - **Command approval** (unless "sans confirmation"): Exécuter, Toujours autoriser or Refuser, with an optional reason
   passed on to the model.
 
