@@ -73,6 +73,8 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
 
 ### Conversations
 
+- **No empty window at launch**: the window stays hidden until its page has drawn the conversations and the files
+  (at most 1 s more for a large tree), and shows after 3 s whatever it has drawn.
 - **Sidebar by state**: *Brouillons* (typed, not sent), *Erreur* (a turn ended by an error: red outline, and a red
   pill counting the messages to read), *Terminé* (answers not read yet), *En veille* (waiting for a background task),
   *Action demandée* (an approval or a question waiting), *En cours* and *Archivées* (foldable). Each card has its
