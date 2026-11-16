@@ -4070,6 +4070,7 @@ const newConversationHere = (key = defaultProject()) => newConversationIn(key ==
 
 /** A new conversation in a project folder, or outside any project (dir null). */
 async function newConversationIn(dir: string | null, { keepText = false } = {}) {
+  if (!leavePanel()) return false; // (a new conversation: no panel yet)
   rememberScroll(); // (the conversation shown goes on in the background)
   // (only another project for the page of a new conversation: what is typed follows)
   const text = keepText ? input.value : '';
@@ -4281,9 +4282,48 @@ function showSession(view: SessionView) {
   transcript.scrollTop = typeof pos === 'number' ? pos : transcript.scrollHeight;
 }
 
+// Each conversation keeps its side panel: what it showed (its files, a sub-agent, a diff) leaves
+// with it, and comes back when it is shown again. (Not in a split view: the panel floats over a pane there.)
+type KeptPanel =
+  | { kind: 'files'; tabs: string[]; shown: string; scroll: number }
+  | { kind: 'agent'; id: number }
+  | { kind: 'diff'; file: Pick<GitFile, 'path' | 'oldPath'>; staged: boolean };
+const keptPanels = new Map<string, KeptPanel>();
+/** The panel of the conversation left: kept, then closed. False: a file being edited stays (the user said so). */
+function leavePanel(): boolean {
+  if (split) return true;
+  const key = sessionOf(pane);
+  if (!leaveEditor(null)) return false;
+  const viewerShown = !$('viewer').classList.contains('hidden') && openPath;
+  const kept: KeptPanel | null = viewerShown ? { kind: 'files', tabs: viewerTabs.map((t) => t.path), shown: openPath!, scroll: $('viewerBody').scrollTop }
+    : shownAgent() !== null ? { kind: 'agent', id: shownAgent()! }
+      : diffFile ? { kind: 'diff', file: { path: diffFile.path, oldPath: diffFile.oldPath }, staged: diffFile.staged }
+        : null;
+  if (key) {
+    if (kept) keptPanels.set(key, kept);
+    else keptPanels.delete(key);
+  }
+  closeViewer();
+  closeAgentPanel();
+  closeDiffPanel();
+  if (liveBubble) closeLivePanel();
+  return true;
+}
+/** The panel the conversation shown had when it was left. */
+async function restorePanel(key: string | null) {
+  const kept = !split && key ? keptPanels.get(key) : undefined;
+  if (!kept) return;
+  if (kept.kind === 'agent') return openAgentPanel(kept.id);
+  if (kept.kind === 'diff') return openDiff({ ...kept.file, status: '' }, kept.staged);
+  for (const path of kept.tabs) await openFile(path, { tab: true });
+  if (openPath !== kept.shown) await openFile(kept.shown);
+  $('viewerBody').scrollTop = kept.scroll;
+}
+
 async function openConversation(id: string) {
   const there = shownPanes().find((p) => sessionOf(p) === id);
   if (there) return void focusPane(there); // (already shown)
+  if (!leavePanel()) return false;
   rememberScroll(); // (the conversation shown goes on in the background)
   await flushDraft();
   let view;
@@ -4302,6 +4342,7 @@ async function openConversation(id: string) {
   } else if (openPath?.startsWith('.poney/')) closeViewer(); // (the other conversation's private folder)
   refreshTree(); // (each conversation has its own private folder)
   showSession(view);
+  void restorePanel(id);
   clearAlerts(id);
   rememberProject();
   refreshConversations();
