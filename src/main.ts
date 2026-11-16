@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Notification, ipcMain, dialog, safeStorage, shell, nativeImage, nativeTheme } from 'electron';
+import { app, BrowserWindow, Menu, Notification, ipcMain, dialog, safeStorage, shell, nativeImage, nativeTheme, screen } from 'electron';
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1549,10 +1549,11 @@ handle('agent:approve', [isObject], ({ id, ok, always, reason, answers }) => {
 });
 
 function createWindow() {
+  const area = screen.getPrimaryDisplay().workAreaSize; // (a smaller screen: the window fits it)
   const window = new BrowserWindow({
     icon: path.join(here, '..', 'assets', 'icon-square.png'), // taskbar (Windows, Linux)
-    width: 1280,
-    height: 820,
+    width: Math.min(1600, area.width),
+    height: Math.min(900, area.height),
     minWidth: 1200, // (the two sidebars' deck, the conversation and a side panel, without squeezing them)
     minHeight: 500,
     title: 'Poney',
