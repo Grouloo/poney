@@ -3232,7 +3232,7 @@ function searchItem(text: string): MenuItem {
 }
 window.api.onContextMenu((p) => {
   const f = p.editFlags || {};
-  const search: (MenuItem | '-')[] = p.selectionText?.trim() ? [searchItem(p.selectionText), '-'] : [];
+  const search: (MenuItem | '-')[] = p.selectionText?.trim() ? ['-', searchItem(p.selectionText)] : [];
   const editing: MenuItem[] = [
     { glyph: 'cut', label: 'Couper', kbd: editKey('X'), disabled: !f.canCut, run: () => window.api.edit('cut') },
     { glyph: 'copy', label: 'Copier', kbd: editKey('C'), disabled: !f.canCopy, run: () => window.api.edit('copy') },
@@ -3248,10 +3248,10 @@ window.api.onContextMenu((p) => {
     ] : [];
     showContextMenu(p.x, p.y, null, [
       ...spelling,
-      ...search,
       { glyph: 'undo', label: 'Annuler', kbd: editKey('Z'), disabled: !f.canUndo, run: () => window.api.edit('undo') },
       '-',
       ...editing,
+      ...search,
       '-',
       { glyph: 'selectAll', label: 'Tout sélectionner', kbd: editKey('A'), disabled: !f.canSelectAll, run: () => window.api.edit('selectAll') },
     ]);
@@ -3264,8 +3264,8 @@ window.api.onContextMenu((p) => {
   const inViewer = Boolean(range && $('viewerBody').contains(range.commonAncestorContainer));
   hideQuoteBtn();
   showContextMenu(p.x, p.y, null, [
-    ...search,
     ...editing,
+    ...search,
     '-',
     { glyph: 'quote', label: 'Citer dans le message', kbd: '❝', disabled: !where && !inViewer, run: () => {
       if (range && inViewer) quoteViewer(range);
