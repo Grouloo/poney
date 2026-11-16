@@ -1558,7 +1558,7 @@ function createWindow() {
     title: 'Poney',
     backgroundColor: '#14161a',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-    show: false, // (shown once its page has drawn the conversations: never an empty interface)
+    show: false, // (shown at its first paint: the splash, until the conversations are drawn)
     webPreferences: {
       preload: path.join(here, 'preload.cjs'),
       contextIsolation: true,
@@ -1567,6 +1567,7 @@ function createWindow() {
   });
   win = window;
   window.loadFile(path.join(here, 'renderer', 'index.html'));
+  window.once('ready-to-show', () => window.show());
   // (a page slower than that is shown all the same, as it draws)
   const fallback = setTimeout(() => { if (!window.isDestroyed()) window.show(); }, 3000);
   window.once('show', () => clearTimeout(fallback));

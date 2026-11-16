@@ -524,6 +524,7 @@ const firstServer = () => settings.providers?.find((p) => p.type !== 'poney' && 
 const choiceProvider = () => choice().provider ?? firstServer();
 
 async function refreshModels() {
+  if (!settings) return; // (a change of models before the init: the init lists them)
   modelGroups = await window.api.providerModels().catch(() => []);
   const failed = modelGroups.find((g) => g.error && g.provider.id === choiceProvider());
   if (failed) $('status').textContent = `Serveur de modèles injoignable (${failed.name})`;
@@ -6300,6 +6301,14 @@ for (const panel of document.querySelectorAll<HTMLElement>('.viewer')) {
 
 // ---------- init ----------
 document.body.classList.add(`platform-${window.api.platform}`);
+/** The splash fades out, then goes. */
+function hideSplash() {
+  const splash = document.getElementById('splash');
+  if (!splash || splash.classList.contains('gone')) return;
+  splash.classList.add('gone');
+  setTimeout(() => splash.remove(), 300);
+}
+setTimeout(hideSplash, 15000); // (an init that failed: the interface all the same)
 settings = await window.api.getSettings();
 renderSettings();
 refreshModels();
@@ -6340,7 +6349,7 @@ else {
   if (pr) await showPair(pr);
 }
 input.focus();
-// The window is shown once the conversations and the files are drawn (at most 1 s more for a
-// large tree): never an empty interface. (No animation frame to wait for: a hidden window has none.)
-await Promise.race([Promise.all([listed, tree]).catch(() => {}), new Promise((r) => setTimeout(r, 1000))]);
+// The splash goes once the conversations and the files are drawn: never an empty interface.
+await Promise.all([listed, tree]).catch(() => {});
+hideSplash();
 void window.api.appReady();
