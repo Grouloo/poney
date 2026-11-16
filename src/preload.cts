@@ -49,6 +49,7 @@ const api = {
   onApproval: onValue<SessionApproval>('agent:approval'),
 
   currentSession: call('session:current'),
+  appReady: call('app:ready'),
   sessionView: call('session:view'),
   focusSession: (key: string) => ipcRenderer.invoke('session:focus', key) as Promise<Reply<'session:focus'>>, // (itself not preceded)
   beforeCalls: (fn: () => void) => { beforeCall = fn; },

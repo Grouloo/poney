@@ -919,6 +919,9 @@ handle('conversations:newOffProject', [], () => {
   return publicSettings();
 });
 handle('session:current', [], () => sessionView(current()));
+handle('app:ready', [], () => {
+  if (win && !win.isDestroyed() && !win.isVisible()) win.show();
+});
 // Each Claude account: who it is logged in as, and its models (asked once: it starts a process).
 const claudeInfo = new Map<string, Promise<ClaudeAccount>>();
 async function claudeAccount(p: Provider, executable: string): Promise<ClaudeAccount> {
@@ -1555,6 +1558,7 @@ function createWindow() {
     title: 'Poney',
     backgroundColor: '#14161a',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    show: false, // (shown once its page has drawn the conversations: never an empty interface)
     webPreferences: {
       preload: path.join(here, 'preload.cjs'),
       contextIsolation: true,
@@ -1563,6 +1567,9 @@ function createWindow() {
   });
   win = window;
   window.loadFile(path.join(here, 'renderer', 'index.html'));
+  // (a page slower than that is shown all the same, as it draws)
+  const fallback = setTimeout(() => { if (!window.isDestroyed()) window.show(); }, 3000);
+  window.once('show', () => clearTimeout(fallback));
   // The window's page crashed or froze: the agent (here) goes on; save, and give a fresh page.
   window.webContents.on('render-process-gone', (_, details) => {
     logError('render-process-gone', details);

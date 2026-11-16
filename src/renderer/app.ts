@@ -6212,8 +6212,8 @@ document.body.classList.add(`platform-${window.api.platform}`);
 settings = await window.api.getSettings();
 renderSettings();
 refreshModels();
-refreshConversations();
-refreshTree();
+const listed = refreshConversations();
+const tree = refreshTree();
 refreshPromptBadge();
 refreshGauge();
 // Window reloaded (after a crash) while a conversation was open: draw it again.
@@ -6249,3 +6249,7 @@ else {
   if (pr) await showPair(pr);
 }
 input.focus();
+// The window is shown once the conversations and the files are drawn (at most 1 s more for a
+// large tree): never an empty interface. (No animation frame to wait for: a hidden window has none.)
+await Promise.race([Promise.all([listed, tree]).catch(() => {}), new Promise((r) => setTimeout(r, 1000))]);
+void window.api.appReady();

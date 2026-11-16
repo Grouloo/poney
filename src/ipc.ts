@@ -171,6 +171,7 @@ export interface Channels {
   'conversations:delete': [[id: string], void];
   'conversations:markRead': [[ids: string[]], void];
   'session:current': [[], SessionView];
+  'app:ready': [[], void]; // (the window has drawn its first state: it is shown)
   'session:view': [[key: string], SessionView];
   'session:focus': [[key: string], void];
   'session:split': [[], void];
