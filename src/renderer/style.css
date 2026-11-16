@@ -918,7 +918,7 @@ img.proj-icon { width: 1.15em; height: 1.15em; object-fit: contain; vertical-ali
 .tree .caret { width: 10px; color: var(--muted); font-size: 10px; flex-shrink: 0; }
 
 .viewer {
-  flex: 0 1 46%; min-width: 360px; max-width: 70%; container-type: inline-size; /* (it gives way first: the conversation keeps its room) */
+  position: relative; flex: 0 1 var(--panel-w, 46%); min-width: 360px; max-width: 70%; container-type: inline-size; /* (it gives way first: the conversation keeps its room) */
   display: flex; flex-direction: column; min-height: 0; background: var(--sheet);
 }
 .viewer-head { display: flex; align-items: center; gap: 4px; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--border); }
@@ -1428,6 +1428,14 @@ body.split .viewer.dragging, body.split .viewer.placing { transition: opacity 0.
 body.split .viewer-head { cursor: grab; }
 body.split .viewer.dragging { cursor: grabbing; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35); }
 body.panel-dragging { user-select: none; cursor: grabbing; }
+/* The side panel's left edge: a grip to resize it (a line lit while it is hovered or dragged). */
+.panel-resizer { position: absolute; z-index: 5; top: 0; bottom: 0; left: 0; width: 7px; cursor: col-resize; touch-action: none; }
+.panel-resizer::after { content: ''; position: absolute; top: 12px; bottom: 12px; left: 2px; width: 2px; border-radius: 1px; background: var(--accent-2); opacity: 0; transition: opacity 0.15s; }
+.panel-resizer:hover::after, body.panel-resizing .panel-resizer::after { opacity: 0.8; }
+body.panel-resizing { user-select: none; cursor: col-resize; }
+body.panel-resizing .viewer { transition: none; } /* (it follows the pointer) */
+body.panel-resizing iframe, body.panel-resizing webview { pointer-events: none; }
+body.split .panel-resizer { display: none; }
 
 /* ⌘F: the search bar, over what it searches; the matches, the current one brighter. */
 .find-bar {

@@ -121,6 +121,8 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
   its edge behind, a two-finger swipe, or ⇧⌘E). It updates when the agent writes, and colors names by their Git state.
   Files dragged from the Finder move into the project or the folder dropped on; files of the tree move by dragging.
   Right click: a new file, a new folder, the folder in the Finder.
+- **Side panel's width**: its left edge drags to widen or narrow it (the conversation keeps its minimum width; a
+  double click goes back to the default); the width is kept for every panel. In a split view the panel covers a pane.
 - **Viewer**: syntax highlighting, images, Markdown formatted (with a "Code" button for the source); paths in the
   agent's actions are clickable. Text files can be edited there and saved.
 - **Git**, the second section of the files card (⇧⌘G, ⇧⌘F back to the files): "Synchroniser" (fast-forward only; a

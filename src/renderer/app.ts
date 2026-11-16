@@ -6207,6 +6207,47 @@ function bindPane(p: Pane) {
 }
 for (const p of panes) inPane(p, () => bindPane(p));
 
+// ---------- the side panel's width ----------
+// Its left edge drags to widen or narrow it (a double click: back to the default); the width is
+// kept, for every panel (a file, a sub-agent, a diff). Not in a split view: it covers one pane there.
+const PANEL_MIN = 360;
+function setPanelWidth(px: number | null) {
+  if (px === null) document.body.style.removeProperty('--panel-w');
+  else document.body.style.setProperty('--panel-w', `${Math.round(px)}px`);
+}
+try {
+  const kept = Number(localStorage.getItem('panelWidth'));
+  if (kept >= PANEL_MIN) setPanelWidth(kept);
+} catch {}
+for (const panel of document.querySelectorAll<HTMLElement>('.viewer')) {
+  const grip = panel.appendChild(div('panel-resizer'));
+  grip.setAttribute('aria-hidden', 'true');
+  grip.title = 'Glisser pour redimensionner (double-clic : taille par défaut)';
+  grip.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || document.body.classList.contains('split')) return;
+    e.preventDefault();
+    grip.setPointerCapture(e.pointerId);
+    const { right, width } = panel.getBoundingClientRect();
+    // (at most what the conversations can give: they keep their own minimum width)
+    const chats = $('chats');
+    const most = width + chats.offsetWidth - (parseFloat(getComputedStyle(chats).minWidth) || 0);
+    document.body.classList.add('panel-resizing');
+    const move = (ev: PointerEvent) => setPanelWidth(Math.max(PANEL_MIN, Math.min(right - ev.clientX, most)));
+    const up = () => {
+      grip.removeEventListener('pointermove', move);
+      document.body.classList.remove('panel-resizing');
+      try { localStorage.setItem('panelWidth', String(panel.getBoundingClientRect().width)); } catch {}
+    };
+    grip.addEventListener('pointermove', move);
+    grip.addEventListener('pointerup', up, { once: true });
+    grip.addEventListener('pointercancel', up, { once: true });
+  });
+  grip.addEventListener('dblclick', () => {
+    setPanelWidth(null);
+    try { localStorage.removeItem('panelWidth'); } catch {}
+  });
+}
+
 // ---------- init ----------
 document.body.classList.add(`platform-${window.api.platform}`);
 settings = await window.api.getSettings();
