@@ -3224,8 +3224,15 @@ $('sidebar').addEventListener('contextmenu', (e) => {
 // Right click on text: in a field, the usual editing (with the spelling
 // suggestions); on a selection of the conversation, copy and quote.
 const editKey = (k: string) => MAC ? `⌘${k}` : `Ctrl+${k}`;
+/** "Rechercher « … » sur Google": the selection, shortened in the label, searched in the browser. */
+function searchItem(text: string): MenuItem {
+  const q = text.trim().replace(/\s+/g, ' ');
+  const shown = q.length > 30 ? `${q.slice(0, 29)}…` : q;
+  return { glyph: 'search', label: `Rechercher « ${shown} » sur Google`, run: () => window.open(`https://www.google.com/search?q=${encodeURIComponent(q.slice(0, 2000))}`) };
+}
 window.api.onContextMenu((p) => {
   const f = p.editFlags || {};
+  const search: (MenuItem | '-')[] = p.selectionText?.trim() ? [searchItem(p.selectionText), '-'] : [];
   const editing: MenuItem[] = [
     { glyph: 'cut', label: 'Couper', kbd: editKey('X'), disabled: !f.canCut, run: () => window.api.edit('cut') },
     { glyph: 'copy', label: 'Copier', kbd: editKey('C'), disabled: !f.canCopy, run: () => window.api.edit('copy') },
@@ -3241,6 +3248,7 @@ window.api.onContextMenu((p) => {
     ] : [];
     showContextMenu(p.x, p.y, null, [
       ...spelling,
+      ...search,
       { glyph: 'undo', label: 'Annuler', kbd: editKey('Z'), disabled: !f.canUndo, run: () => window.api.edit('undo') },
       '-',
       ...editing,
@@ -3256,6 +3264,7 @@ window.api.onContextMenu((p) => {
   const inViewer = Boolean(range && $('viewerBody').contains(range.commonAncestorContainer));
   hideQuoteBtn();
   showContextMenu(p.x, p.y, null, [
+    ...search,
     ...editing,
     '-',
     { glyph: 'quote', label: 'Citer dans le message', kbd: '❝', disabled: !where && !inViewer, run: () => {

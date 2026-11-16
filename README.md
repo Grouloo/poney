@@ -96,6 +96,7 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
 - **Resume from here** (on hover over an action): back to just after the message that asked for it, the action runs
   again with the rest of its batch, and the agent goes on. A turn ended by an error offers "Reprendre".
 - **Quote a passage**: select text, "❝ Citer" adds it to the input as a quote (formulas as their LaTeX source).
+- **Search a selection on Google**: right click on selected text (in the conversation, the panel or the input), "Rechercher … sur Google" opens the search in the browser.
 - **Notifications** when a conversation finishes, fails or asks for something: from the system when Poney is not in
   front, a tooltip in the window when the conversation is in the background.
 
