@@ -1928,22 +1928,24 @@ function autosize() {
   input.style.overflowY = input.scrollHeight > 220 ? 'auto' : 'hidden';
 }
 
+type Lines = { from: number; to: number };
 /**
- * A link of an answer to a file: its path in the project ("src/a.ts", "./a.md", "file:///…/a.ts",
- * an absolute path inside the project; a line after it, ":12" or "#L12", is dropped). Null: not a file
- * of the project.
+ * A link of an answer to a file ("src/a.ts", "./a.md", "file:///…/a.ts", an absolute path), and the
+ * lines it points at ("a.ts:12", "a.ts:12-20", "a.ts#L12-L20"). The path is relative to the project
+ * when inside it; outside, the viewer shows it read-only. Null: not a file.
  */
-function linkedFile(href: string, cwd: string): string | null {
-  if (/^[a-z][a-z\d+.-]*:/i.test(href) && !/^file:/i.test(href)) return null; // (another scheme)
+function linkedFile(href: string, cwd: string): { path: string; lines?: Lines } | null {
+  if (/^[a-z][a-z\d+.-]*:(?!\d)/i.test(href) && !/^file:/i.test(href)) return null; // (another scheme; "a.ts:12" is a line)
   let p = href.replace(/^file:\/\//i, '');
   try { p = decodeURIComponent(p); } catch {}
-  p = p.replace(/#L?\d+(?:-L?\d+)?$/, '').replace(/:\d+(?::\d+)?$/, '').replace(/^\.\//, '');
+  const at = /(?:#L|:)(\d+)(?:-L?(\d+))?(?::\d+)?$/.exec(p);
+  const lines = at ? { from: Number(at[1]), to: Math.max(Number(at[1]), Number(at[2] ?? at[1])) } : undefined;
+  if (at) p = p.slice(0, at.index);
+  p = p.replace(/^\.\//, '');
   if (!p || p.startsWith('#')) return null;
-  if (p.startsWith('/')) {
-    if (!cwd || !p.startsWith(`${cwd.replace(/\/$/, '')}/`)) return null;
-    p = p.slice(cwd.replace(/\/$/, '').length + 1);
-  }
-  return p.startsWith('../') ? null : p;
+  const root = cwd.replace(/\/$/, '');
+  if (root && p.startsWith(`${root}/`)) p = p.slice(root.length + 1);
+  return { path: p, lines };
 }
 
 // Links in the answers: web pages in the browser, never in this window; files of the
@@ -1956,10 +1958,10 @@ for (const area of [...panes.map((p) => p.transcript), $('agentPanelBody')]) {
     const href = a.getAttribute('href') ?? '';
     if (/^(https?:|mailto:)/i.test(href)) return void window.open(href);
     const p = panes.find((x) => x.transcript === area) ?? focused;
-    const rel = inPane(p, () => linkedFile(href, activeDir()));
-    if (!rel) return void ($('status').textContent = `Lien hors du projet : ${href}`);
+    const link = inPane(p, () => linkedFile(href, activeDir()));
+    if (!link) return;
     if (p !== focused) focusPane(p);
-    void openFile(rel, { tab: true });
+    void openFile(link.path, { tab: true, lines: link.lines });
   });
 }
 
@@ -5679,7 +5681,7 @@ function closeViewer() {
 }
 
 /** Opens a file in the viewer: in place of the one shown, or in a tab of its own beside it. */
-async function openFile(rel: string, { keepScroll = false, over, tab = false, edit = false }: { keepScroll?: boolean; over?: Pane; tab?: boolean; edit?: boolean } = {}) {
+async function openFile(rel: string, { keepScroll = false, over, tab = false, edit = false, lines: marked }: { keepScroll?: boolean; over?: Pane; tab?: boolean; edit?: boolean; lines?: Lines } = {}) {
   if (!leaveEditor(rel)) return;
   const body = $('viewerBody');
   const shown = $('viewer').classList.contains('hidden') ? null : openPath;
@@ -5715,12 +5717,14 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
   if (liveBubble) closeLivePanel();
   closeDiffPanel();
   $('viewer').classList.remove('hidden');
-  $('viewerPath').textContent = `\u200e${f.path}`; // (the mark keeps a leading dot first in the right-to-left line)
-  $('viewerPath').title = f.path;
-  if (f.path !== shown) showOpeners(f.path);
+  const outside = f.kind !== 'error' && Boolean(f.outside);
+  $('viewerPath').textContent = `\u200e${outside ? shortPath(f.path) : f.path}`; // (the mark keeps a leading dot first in the right-to-left line)
+  $('viewerPath').title = outside ? `${f.path} — hors du projet, en lecture seule` : f.path;
+  $('viewer').classList.toggle('outside', outside); // (no editing, no opening: only its folder)
+  if (f.path !== shown && !outside) showOpeners(f.path);
   document.querySelectorAll<HTMLElement>('.tree .node').forEach((n) => n.classList.toggle('active', n.dataset.path === f.path));
 
-  const editable = f.kind === 'text' && !f.truncated;
+  const editable = f.kind === 'text' && !f.truncated && !outside;
   $<HTMLButtonElement>('viewerEdit').classList.toggle('hidden', !editable);
   if (editor?.path === f.path) return; // (being edited: the text typed stays, the file on disk is not drawn over it)
   showEditing(false);
@@ -5728,7 +5732,7 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
   const markdownFile = f.kind === 'text' && /\.(md|markdown|mdx)$/i.test(f.path);
   const proseFile = f.kind === 'text' && /\.txt$/i.test(f.path);
   $<HTMLButtonElement>('viewerMode').classList.toggle('hidden', !markdownFile && !proseFile);
-  if ((markdownFile || proseFile) && f.kind === 'text' && mdView === 'preview') {
+  if ((markdownFile || proseFile) && f.kind === 'text' && mdView === 'preview' && !marked) { // (lines asked: the code, numbered)
     $<HTMLButtonElement>('viewerMode').textContent = 'Code';
     $('viewerInfo').textContent = `${f.content.split('\n').length} lignes · ${formatSize(f.size)}${f.truncated ? ' · tronqué' : ''}`;
     if (markdownFile) showDocument(body, f);
@@ -5748,6 +5752,7 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
     body.innerHTML = '<div class="code-view"><div class="gutter"></div><pre><code class="hljs"></code></pre></div>';
     body.querySelector<HTMLElement>('.gutter')!.textContent = lines.map((_, i) => i + 1).join('\n');
     body.querySelector<HTMLElement>('code')!.innerHTML = html;
+    if (marked && marked.from <= lines.length) return markLines(body, marked);
   } else if (f.kind === 'image') {
     $('viewerInfo').textContent = formatSize(f.size);
     body.innerHTML = '';
@@ -5761,6 +5766,17 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
     body.innerHTML = `<div class="center">${esc(msg)}</div>`;
   }
   body.scrollTop = scroll;
+}
+
+/** The lines a link points at: brought to the upper third of the viewer, and marked a moment. */
+function markLines(body: HTMLElement, { from, to }: Lines) {
+  const pre = body.querySelector<HTMLElement>('.code-view pre')!;
+  const height = parseFloat(getComputedStyle(pre).lineHeight) || 20;
+  const top = pre.offsetTop + parseFloat(getComputedStyle(pre).paddingTop) + (from - 1) * height;
+  const mark = body.querySelector('.code-view')!.appendChild(div('line-mark'));
+  mark.style.top = `${top}px`;
+  mark.style.height = `${(to - from + 1) * height}px`;
+  body.scrollTop = Math.max(0, top - body.clientHeight / 3);
 }
 
 // ---------- editing a text file in the viewer ----------

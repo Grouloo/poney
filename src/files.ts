@@ -41,13 +41,25 @@ export type ViewedFile = {
   path: string;
   size: number;
   mtime: number;
+  /** Outside the project (a link of an answer): its absolute path, shown read-only. */
+  outside?: boolean;
 } & ({ kind: 'large' | 'binary' } | { kind: 'image'; src: string } | { kind: 'text'; content: string; truncated: boolean });
 
 export async function readFileForViewer(cwd: string, rel: string, scratch: string | null = null): Promise<ViewedFile> {
-  const { abs, rel: clean } = resolveInside(cwd, rel, scratch);
+  let abs: string;
+  let clean: string;
+  let outside = false;
+  try {
+    ({ abs, rel: clean } = resolveInside(cwd, rel, scratch));
+  } catch (e) {
+    // (outside the project: an absolute path, or one from the project's folder)
+    if (!path.isAbsolute(rel) && !cwd) throw e;
+    abs = clean = path.resolve(cwd || '/', rel);
+    outside = true;
+  }
   const st = await fs.stat(abs);
   const ext = path.extname(abs).toLowerCase();
-  const base = { path: clean, size: st.size, mtime: st.mtimeMs };
+  const base = { path: clean, size: st.size, mtime: st.mtimeMs, ...(outside ? { outside } : {}) };
   const image = IMAGE_TYPES[ext];
   if (image) {
     if (st.size > MAX_IMAGE) return { ...base, kind: 'large' };

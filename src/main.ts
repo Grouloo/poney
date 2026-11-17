@@ -1388,7 +1388,8 @@ handle('files:attachPick', [], async () => {
   return r.canceled ? [] : attachFiles(r.filePaths, []);
 });
 handle('files:openExternal', [isString], (rel) => shell.openPath(resolveInside(viewCwd(), rel, viewScratch()).abs));
-handle('files:reveal', [isString], (rel) => shell.showItemInFolder(resolveInside(viewCwd(), rel, viewScratch()).abs));
+// (an absolute path: a file outside the project, opened from a link of an answer; only shown in its folder)
+handle('files:reveal', [isString], (rel) => shell.showItemInFolder(path.isAbsolute(rel) ? rel : resolveInside(viewCwd(), rel, viewScratch()).abs));
 // A file renamed in its folder, or put in the trash; busy: an agent works in the project meanwhile.
 handle('files:busy', [], () => [...sessions.values()].some((x) => x.running && x.cwd === viewCwd()));
 handle('files:rename', [isString, isString], async (rel, name) => {

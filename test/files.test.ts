@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { bringInto, freeName, imagePath } from '../src/files.ts';
+import { bringInto, freeName, imagePath, readFileForViewer } from '../src/files.ts';
 
 const tmp = () => fs.mkdtemp(path.join(os.tmpdir(), 'poney-files-'));
 
@@ -40,4 +40,22 @@ test('files dropped on the files panel: an image copied, Finder files moved, nev
   await assert.rejects(bringInto([project], path.join(project, 'assets'), { move: true }), /ne peut pas aller dans lui-même/);
   // Already in that folder: left as it is.
   assert.deepEqual(await bringInto([path.join(project, 'pony.jpg')], project, { move: true }), []);
+});
+
+test('the viewer reads a file outside the project, marked so, by its absolute path', async () => {
+  const root = await tmp();
+  const project = path.join(root, 'project');
+  await fs.mkdir(project);
+  await fs.writeFile(path.join(project, 'in.txt'), 'dedans');
+  await fs.writeFile(path.join(root, 'out.txt'), 'dehors');
+  const inside = await readFileForViewer(project, path.join(project, 'in.txt'));
+  assert.equal(inside.path, 'in.txt');
+  assert.equal(inside.outside, undefined);
+  const out = await readFileForViewer(project, path.join(root, 'out.txt'));
+  assert.equal(out.path, path.join(root, 'out.txt'));
+  assert.equal(out.outside, true);
+  assert.equal(out.kind === 'text' && out.content, 'dehors');
+  const up = await readFileForViewer(project, '../out.txt');
+  assert.equal(up.path, path.join(root, 'out.txt'));
+  assert.equal(up.outside, true);
 });
