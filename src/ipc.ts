@@ -206,6 +206,8 @@ export interface Channels {
   'files:read': [[rel: string], ViewedFile];
   'files:image': [[src: string], string | null];
   'files:saveImage': [[src: string], string | null];
+  'files:saveText': [[text: string, name: string], string | null];
+  'clipboard:write': [[text: string], void];
   'files:imageInto': [[src: string, dir: string], string[]];
   'files:moveInto': [[paths: string[], dir: string], string[]];
   'files:openExternal': [[rel: string], string];

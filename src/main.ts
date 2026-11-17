@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Notification, ipcMain, dialog, safeStorage, shell, nativeImage, nativeTheme, screen } from 'electron';
+import { app, BrowserWindow, Menu, Notification, ipcMain, dialog, safeStorage, shell, nativeImage, nativeTheme, screen, clipboard } from 'electron';
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -1310,6 +1310,17 @@ handle('files:saveImage', [isString], async (src) => {
   const r = await (win ? dialog.showSaveDialog(win, options) : dialog.showSaveDialog(options));
   if (r.canceled || !r.filePath) return null;
   await fs.promises.copyFile(file, r.filePath);
+  return r.filePath;
+});
+// (the page's own clipboard wants it focused)
+handle('clipboard:write', [isString], (text) => clipboard.writeText(text));
+// An answer of the agent, saved as Markdown where the user says (Downloads by default).
+handle('files:saveText', [isString, isString], async (text, name) => {
+  const base = name.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').trim().slice(0, 80) || 'Réponse';
+  const options = { defaultPath: path.join(app.getPath('downloads'), `${base}.md`), filters: [{ name: 'Markdown', extensions: ['md'] }] };
+  const r = await (win ? dialog.showSaveDialog(win, options) : dialog.showSaveDialog(options));
+  if (r.canceled || !r.filePath) return null;
+  await fs.promises.writeFile(r.filePath, text.endsWith('\n') ? text : `${text}\n`);
   return r.filePath;
 });
 // Into a folder of the files panel: an image of an answer (copied), files from the Finder (moved).

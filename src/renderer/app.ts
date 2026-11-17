@@ -2634,6 +2634,7 @@ function onEvent(ev: SessionEvent) {
         b.thinkingEl.classList.replace('running', 'ok');
       } else b.thinkingEl?.remove();
       if (ev.text) {
+        answerText.set(b.el, ev.text);
         b.bubble.innerHTML = markdown(ev.text);
         showImages(b.bubble);
         fadeInText(b); // (its last piece goes on fading)
@@ -2912,6 +2913,7 @@ function onEvent(ev: SessionEvent) {
         retry.onclick = retryTurn;
         add(row);
       }
+      if (!target) addAnswerActions();
       // One timing line for the whole answer, not one per tool call.
       if (ev.stats) {
         const meta = div('gen-meta', esc(formatStats(ev.stats) + (ev.reason === 'stopped' ? ' · interrompu' : '')));
@@ -2925,6 +2927,40 @@ function onEvent(ev: SessionEvent) {
       if (pane === focused) input.focus();
       break;
   }
+}
+
+/** The Markdown of each answer drawn: what its copy and save buttons take. */
+const answerText = new WeakMap<HTMLElement, string>();
+/** Under the turn's last answer: copy it, save it in a file. */
+function addAnswerActions() {
+  const t = pane.transcript;
+  const answers = [...t.querySelectorAll<HTMLElement>(':scope > .msg')];
+  const last = answers.at(-1);
+  const text = last?.classList.contains('assistant') ? answerText.get(last) : undefined;
+  if (!last || !text || last.nextElementSibling?.classList.contains('answer-actions')) return;
+  const row = div('answer-actions');
+  const button = (glyph: MenuGlyph, label: string, run: (b: HTMLButtonElement) => void) => {
+    const b = row.appendChild(document.createElement('button'));
+    b.type = 'button';
+    b.className = 'ghost icon';
+    b.title = label;
+    b.setAttribute('aria-label', label);
+    b.innerHTML = menuIconSvg(glyph);
+    b.onclick = () => run(b);
+  };
+  button('copy', 'Copier la réponse', (b) => {
+    void window.api.copyText(text).then(() => {
+      b.innerHTML = menuIconSvg('check');
+      b.title = 'Copiée';
+      setTimeout(() => { b.innerHTML = menuIconSvg('copy'); b.title = 'Copier la réponse'; }, 1500);
+    }, (err: unknown) => { $('status').textContent = `Copie impossible : ${String(err)}`; });
+  });
+  const title = lastConversations.find((x) => x.id === currentConversation())?.title || 'Réponse';
+  button('save', 'Enregistrer la réponse dans un fichier…', () => {
+    void window.api.saveText(text, title).then((file) => { if (file) $('status').textContent = `Réponse enregistrée : ${file}`; },
+      (err: unknown) => { $('status').textContent = String(err); });
+  });
+  last.after(row);
 }
 
 function onApproval(req: SessionApproval) {

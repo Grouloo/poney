@@ -1527,3 +1527,10 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent); 
 @keyframes splash-breathe { 50% { transform: scale(1.04); } }
 @keyframes splash-slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
 @media (prefers-reduced-motion: reduce) { .splash-icon, .splash-bar span { animation: none; } .splash-bar span { width: 100%; opacity: 0.5; } }
+
+/* Under an answer: copy it, save it in a file. */
+.answer-actions { display: flex; gap: 2px; margin: -8px 0 8px; opacity: 0.55; transition: opacity 0.15s; }
+.answer-actions:hover, .msg.assistant:hover + .answer-actions, .answer-actions:focus-within { opacity: 1; }
+.answer-actions button { width: 28px; height: 26px; display: grid; place-items: center; color: var(--muted); border-radius: 6px; }
+.answer-actions button:hover { color: var(--text); }
+.answer-actions .ctx-svg { display: block; width: 15px; height: 15px; }

@@ -20,6 +20,8 @@ const PATHS = {
   undo: '<path d="M5 6.5h5a3 3 0 0 1 0 6H7"/><path d="M7.5 4 5 6.5 7.5 9"/>',
   selectAll: '<rect x="2.5" y="2.5" width="11" height="11" rx="1.5" stroke-dasharray="2 2"/>',
   quote: '<path d="M3.5 11.5c0-3.5 1.2-5.3 3.5-6.5M9.5 11.5c0-3.5 1.2-5.3 3.5-6.5"/><circle cx="4.8" cy="11" r="1.3"/><circle cx="10.8" cy="11" r="1.3"/>',
+  check: '<path d="M3.5 8.5l3 3 6-7"/>',
+  save: '<path d="M8 2.5v7.5M5 7l3 3 3-3"/><path d="M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2"/>',
   search: '<circle cx="7" cy="7" r="4.5"/><path d="M10.3 10.3 13.5 13.5"/>',
   dictionary: '<path d="M3 2.5h8a1.5 1.5 0 0 1 1.5 1.5v9.5H4.5A1.5 1.5 0 0 1 3 12z"/><path d="M3 12a1.5 1.5 0 0 1 1.5-1.5h8"/><path d="M6 5h4"/>',
   left: '<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M8 3v10"/><path d="M2.8 4h4.4v8H2.8z" fill="currentColor" stroke="none" opacity="0.75"/>',

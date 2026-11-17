@@ -103,6 +103,8 @@ const api = {
   readFile: call('files:read'),
   readImage: call('files:image'),
   saveImage: call('files:saveImage'),
+  saveText: call('files:saveText'),
+  copyText: call('clipboard:write'),
   imageInto: call('files:imageInto'),
   moveInto: call('files:moveInto'),
   /** The path of a file dropped from the Finder. */
