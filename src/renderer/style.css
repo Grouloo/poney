@@ -1538,7 +1538,25 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent); 
 /* A file outside the project (a link of an answer): read-only, its path marked. */
 .viewer.outside #viewerOpen, .viewer.outside #viewerOpenWith, .viewer.outside #viewerEdit { display: none; }
 .viewer.outside .viewer-path::after { content: 'hors du projet'; font-family: var(--ui); margin-left: 8px; padding: 1px 7px; border-radius: 999px; font-size: 11.5px; color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); white-space: nowrap; }
-/* The lines a link points at: marked, then the mark fades. */
+/* The lines a link points at: marked while the file is shown. */
 .code-view { position: relative; }
-.line-mark { position: absolute; left: 0; right: 0; pointer-events: none; background: color-mix(in srgb, var(--accent) 22%, transparent); border-left: 2px solid var(--accent); animation: line-mark 2.4s ease-in 0.8s forwards; }
-@keyframes line-mark { to { opacity: 0; } }
+.line-mark { position: absolute; left: 0; right: 0; pointer-events: none; background: color-mix(in srgb, var(--accent) 22%, transparent); border-left: 2px solid var(--accent); }
+
+/* A link to lines of a file, hovered: the passage, in a floating bubble. */
+.line-peek {
+  inset: auto; margin: 0; position: fixed; z-index: 100; pointer-events: none;
+  width: min(560px, calc(100vw - 12px)); max-height: min(420px, 60vh); overflow: hidden; padding: 0;
+  display: flex; flex-direction: column; border-radius: 10px;
+  background: var(--sheet-solid); border: 1px solid var(--glass-edge); box-shadow: var(--float); color: var(--text);
+}
+.line-peek:popover-open { animation: peek-in 0.12s ease-out; }
+@keyframes peek-in { from { opacity: 0; transform: translateY(3px); } }
+.peek-head { display: flex; gap: 10px; align-items: baseline; padding: 7px 12px; border-bottom: 1px solid var(--border); font: 12.5px/1.4 var(--ui); }
+.peek-name { flex: 1; min-width: 0; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.peek-lines { color: var(--muted); white-space: nowrap; }
+.peek-body { overflow: hidden; }
+.peek-body .code-view { font-size: 12.5px; min-width: 0; }
+.peek-body .code-view pre { padding: 10px 12px; overflow: hidden; }
+.peek-body .code-view pre code, .peek-body .code-view .gutter { font: inherit; }
+.peek-none, .peek-more { padding: 8px 12px; color: var(--muted); font: 12.5px/1.4 var(--ui); }
+.peek-more { padding-top: 0; }

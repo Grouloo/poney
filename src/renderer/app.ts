@@ -1963,7 +1963,64 @@ for (const area of [...panes.map((p) => p.transcript), $('agentPanelBody')]) {
     if (p !== focused) focusPane(p);
     void openFile(link.path, { tab: true, lines: link.lines });
   });
+  // On a link to lines of a file: the passage, in a floating bubble.
+  area.addEventListener('mouseover', (e) => {
+    const a = (e.target as HTMLElement).closest<HTMLElement>('.bubble a[href]');
+    if (!a || a === peekFor) return;
+    hidePeek();
+    const link = linkedFile(a.getAttribute('href') ?? '', inPane(panes.find((x) => x.transcript === area) ?? focused, activeDir));
+    if (!link?.lines) return;
+    peekFor = a;
+    const p = panes.find((x) => x.transcript === area) ?? focused;
+    const lines = link.lines;
+    peekTimer = setTimeout(() => void showPeek(a, p, link.path, lines), 250);
+  });
+  area.addEventListener('mouseout', (e) => {
+    if (peekFor && !peekFor.contains(e.relatedTarget as Node | null)) hidePeek();
+  });
 }
+
+const PEEK_MAX = 40; // (lines shown at most: the rest in the side panel)
+const peek = document.body.appendChild(div('line-peek'));
+peek.popover = 'manual';
+let peekFor: HTMLElement | null = null;
+let peekTimer: ReturnType<typeof setTimeout> | null = null;
+function hidePeek() {
+  if (peekTimer) clearTimeout(peekTimer);
+  peekTimer = null;
+  peekFor = null;
+  if (peek.matches(':popover-open')) peek.hidePopover();
+}
+async function showPeek(a: HTMLElement, p: Pane, path: string, { from, to }: Lines) {
+  const f = await inPane(p, () => window.api.readFile(path)).catch(() => null);
+  if (peekFor !== a) return; // (the pointer left meanwhile)
+  const all = f?.kind === 'text' ? f.content.split('\n') : null;
+  const name = path.split('/').pop() ?? path;
+  let body: string;
+  if (!all) body = `<div class="peek-none">${f ? 'Aperçu indisponible pour ce fichier.' : 'Fichier introuvable.'}</div>`;
+  else if (from > all.length) body = `<div class="peek-none">Le fichier n’a que ${all.length} lignes.</div>`;
+  else {
+    const last = Math.min(to, all.length, from + PEEK_MAX - 1);
+    const text = all.slice(from - 1, last).join('\n');
+    const ext = name.includes('.') ? name.split('.').pop()!.toLowerCase() : name.toLowerCase();
+    const lang = EXT_LANG[ext];
+    const html = lang && hljs.getLanguage(lang) ? hljs.highlight(text, { language: lang, ignoreIllegals: true }).value : esc(text);
+    const numbers = Array.from({ length: last - from + 1 }, (_, i) => from + i).join('\n');
+    const more = Math.min(to, all.length) > last ? `<div class="peek-more">… ${Math.min(to, all.length) - last} lignes de plus</div>` : '';
+    body = `<div class="code-view"><div class="gutter">${numbers}</div><pre><code class="hljs">${html}</code></pre></div>${more}`;
+  }
+  const where = from === to ? `ligne ${from}` : `lignes ${from}–${to}`;
+  peek.innerHTML = `<div class="peek-head"><span class="peek-name"></span><span class="peek-lines">${where}</span></div><div class="peek-body">${body}</div>`;
+  peek.querySelector<HTMLElement>('.peek-name')!.textContent = f?.outside ? shortPath(f.path) : path;
+  peek.showPopover();
+  const r = a.getBoundingClientRect();
+  const t = peek.getBoundingClientRect();
+  const below = r.bottom + 8 + t.height <= innerHeight - 6 || r.top - 8 - t.height < 6;
+  peek.style.top = `${below ? Math.min(r.bottom + 8, innerHeight - t.height - 6) : r.top - 8 - t.height}px`;
+  peek.style.left = `${Math.max(6, Math.min(r.left, innerWidth - t.width - 6))}px`;
+}
+document.addEventListener('scroll', hidePeek, true);
+window.addEventListener('blur', hidePeek);
 
 // ---------- ⌘F: search the conversation worked in, or the file in the viewer (the one clicked last) ----------
 let findZone: 'chat' | 'viewer' = 'chat';
@@ -5616,7 +5673,7 @@ function viewing(): Viewing | null {
 
 // ---------- the viewer's tabs: a middle click opens a file beside the one shown ----------
 /** The files open in the viewer (a bar shows from two), each read through its pane. */
-let viewerTabs: { path: string; pane: Pane | null; scroll: number; dir: string | null; state?: string }[] = [];
+let viewerTabs: { path: string; pane: Pane | null; scroll: number; dir: string | null; state?: string; lines?: Lines }[] = [];
 
 function renderTabs() {
   const bar = $('viewerTabs');
@@ -5689,6 +5746,7 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
   if (current && rel !== shown) current.scroll = body.scrollTop;
   const existing = shown ? viewerTabs.find((t) => t.path === rel) : undefined;
   const scroll = keepScroll && rel === shown ? body.scrollTop : rel === shown ? 0 : existing?.scroll ?? 0;
+  const marks = marked ?? existing?.lines; // (a tab shown again: the lines of its link still marked)
   if (existing && !over) viewerPane = existing.pane; // (a tab of the other project stays read there)
   else if (rel !== shown || over) {
     viewerPane = paneOfFolder() ?? focused;
@@ -5705,10 +5763,13 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
   if (f.path !== openPath) viewerSelection = null;
   openPath = f.path;
   const dir = inPane(viewerPane ?? focused, activeDir);
-  const entry = { path: f.path, pane: viewerPane, scroll, dir, state: dir === listedDir ? treeStates[f.path] : undefined };
+  const entry = { path: f.path, pane: viewerPane, scroll, dir, state: dir === listedDir ? treeStates[f.path] : undefined, lines: marks };
   const at = viewerTabs.findIndex((t) => t.path === f.path);
   const from = viewerTabs.findIndex((t) => t.path === shown);
-  if (at >= 0) viewerTabs[at].pane = viewerPane;
+  if (at >= 0) {
+    viewerTabs[at].pane = viewerPane;
+    if (marked) viewerTabs[at].lines = marked;
+  }
   else if (from < 0) viewerTabs = [entry];
   else if (tab) viewerTabs.splice(from + 1, 0, entry);
   else viewerTabs[from] = entry; // (a click replaces the file shown)
@@ -5732,7 +5793,7 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
   const markdownFile = f.kind === 'text' && /\.(md|markdown|mdx)$/i.test(f.path);
   const proseFile = f.kind === 'text' && /\.txt$/i.test(f.path);
   $<HTMLButtonElement>('viewerMode').classList.toggle('hidden', !markdownFile && !proseFile);
-  if ((markdownFile || proseFile) && f.kind === 'text' && mdView === 'preview' && !marked) { // (lines asked: the code, numbered)
+  if ((markdownFile || proseFile) && f.kind === 'text' && mdView === 'preview' && !marks) { // (lines asked: the code, numbered)
     $<HTMLButtonElement>('viewerMode').textContent = 'Code';
     $('viewerInfo').textContent = `${f.content.split('\n').length} lignes · ${formatSize(f.size)}${f.truncated ? ' · tronqué' : ''}`;
     if (markdownFile) showDocument(body, f);
@@ -5752,7 +5813,10 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
     body.innerHTML = '<div class="code-view"><div class="gutter"></div><pre><code class="hljs"></code></pre></div>';
     body.querySelector<HTMLElement>('.gutter')!.textContent = lines.map((_, i) => i + 1).join('\n');
     body.querySelector<HTMLElement>('code')!.innerHTML = html;
-    if (marked && marked.from <= lines.length) return markLines(body, marked);
+    if (marks && marks.from <= lines.length) {
+      markLines(body, marks);
+      if (marked && !keepScroll) return; // (brought into view; else the tab's own scroll)
+    }
   } else if (f.kind === 'image') {
     $('viewerInfo').textContent = formatSize(f.size);
     body.innerHTML = '';
@@ -5768,7 +5832,7 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
   body.scrollTop = scroll;
 }
 
-/** The lines a link points at: brought to the upper third of the viewer, and marked a moment. */
+/** The lines a link points at: marked, and brought to the upper third of the viewer. */
 function markLines(body: HTMLElement, { from, to }: Lines) {
   const pre = body.querySelector<HTMLElement>('.code-view pre')!;
   const height = parseFloat(getComputedStyle(pre).lineHeight) || 20;
