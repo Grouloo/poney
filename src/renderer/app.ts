@@ -4,7 +4,7 @@ import { fmtNum, fmtDuration } from './format.ts';
 import { parsePlan, taskParts } from '../agent/plan.ts';
 import { parseQuestions, cleanAnswers } from '../agent/ask.ts';
 import { joinMessage, splitMessage } from '../agent/message-parts.ts';
-import { markdown, esc } from './markdown.ts';
+import { markdown, esc, holdUnfinishedLink } from './markdown.ts';
 import { documentHtml } from './document.ts';
 import { SwipeDetector } from './swipe.ts';
 import { EMOJIS, ICONS, ICON_COLORS, iconSvg } from './project-icons.ts';
@@ -1928,14 +1928,38 @@ function autosize() {
   input.style.overflowY = input.scrollHeight > 220 ? 'auto' : 'hidden';
 }
 
-// Links in the answers: web pages in the browser, never in this window.
+/**
+ * A link of an answer to a file: its path in the project ("src/a.ts", "./a.md", "file:///…/a.ts",
+ * an absolute path inside the project; a line after it, ":12" or "#L12", is dropped). Null: not a file
+ * of the project.
+ */
+function linkedFile(href: string, cwd: string): string | null {
+  if (/^[a-z][a-z\d+.-]*:/i.test(href) && !/^file:/i.test(href)) return null; // (another scheme)
+  let p = href.replace(/^file:\/\//i, '');
+  try { p = decodeURIComponent(p); } catch {}
+  p = p.replace(/#L?\d+(?:-L?\d+)?$/, '').replace(/:\d+(?::\d+)?$/, '').replace(/^\.\//, '');
+  if (!p || p.startsWith('#')) return null;
+  if (p.startsWith('/')) {
+    if (!cwd || !p.startsWith(`${cwd.replace(/\/$/, '')}/`)) return null;
+    p = p.slice(cwd.replace(/\/$/, '').length + 1);
+  }
+  return p.startsWith('../') ? null : p;
+}
+
+// Links in the answers: web pages in the browser, never in this window; files of the
+// project in the side panel (in a tab of their own).
 for (const area of [...panes.map((p) => p.transcript), $('agentPanelBody')]) {
   area.addEventListener('click', (e) => {
     const a = (e.target as HTMLElement).closest<HTMLElement>('.bubble a[href]');
     if (!a) return;
     e.preventDefault();
     const href = a.getAttribute('href') ?? '';
-    if (/^(https?:|mailto:)/i.test(href)) window.open(href);
+    if (/^(https?:|mailto:)/i.test(href)) return void window.open(href);
+    const p = panes.find((x) => x.transcript === area) ?? focused;
+    const rel = inPane(p, () => linkedFile(href, activeDir()));
+    if (!rel) return void ($('status').textContent = `Lien hors du projet : ${href}`);
+    if (p !== focused) focusPane(p);
+    void openFile(rel, { tab: true });
   });
 }
 
@@ -2283,7 +2307,7 @@ function streamingDisplay(raw: string) {
   if (nativePending) visible = visible.slice(0, open);
   const { text, actions } = parseActions(visible, { final: false });
   const pending = nativePending || actions.some((a) => !a.complete);
-  return { text: text.replace(/<\|?[a-z_]*$/, ''), pending };
+  return { text: holdUnfinishedLink(text.replace(/<\|?[a-z_]*$/, '')), pending };
 }
 
 // Streaming redraws are batched: redrawing a long answer (Markdown, KaTeX) and

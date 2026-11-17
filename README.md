@@ -96,6 +96,9 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
 - **Resume from here** (on hover over an action): back to just after the message that asked for it, the action runs
   again with the rest of its batch, and the agent goes on. A turn ended by an error offers "Reprendre".
 - **Quote a passage**: select text, "❝ Citer" adds it to the input as a quote (formulas as their LaTeX source).
+- **Links in answers**: a web link opens in the browser; a link to a file of the project (relative, absolute
+  or `file://`, a line number after it ignored) opens it in the side panel, in a tab of its own. While an answer is
+  written, a link is shown only once whole: the text does not jump when it becomes one.
 - **Copy or save an answer**: under the last answer of each turn, one button copies its Markdown, another saves it
   as a `.md` file (Downloads by default, named after the conversation).
 - **Search a selection on Google**: right click on selected text (in the conversation, the panel or the input), "Rechercher … sur Google" opens the search in the browser.

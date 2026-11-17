@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { markdown } from '../src/renderer/markdown.ts';
+import { markdown, holdUnfinishedLink } from '../src/renderer/markdown.ts';
 
 test('markdown: GitHub tables with alignment and inline formatting, in a scrolling frame', () => {
   const html = markdown('Résultats :\n\n| Nom | Score |\n|:-|---:|\n| **a** | `1\\|2` |\n| b | 3 |\n\nFin.');
@@ -52,4 +52,17 @@ test('documents: full Markdown with formulas; "$" in code stays code', async () 
   assert.match(html, /<code class="language-sh">echo \$PATH \$HOME/);
   assert.match(html, /<ol>\s*<li>one<\/li>/);
   assert.match(html, /<input checked="" disabled="" type="checkbox"> done/);
+});
+
+test('markdown: a link being written is held back until it is whole', () => {
+  assert.equal(holdUnfinishedLink('Voir [le fich'), 'Voir ');
+  assert.equal(holdUnfinishedLink('Voir [le fichier]'), 'Voir ');
+  assert.equal(holdUnfinishedLink('Voir [le fichier](src/a'), 'Voir ');
+  assert.equal(holdUnfinishedLink('Voir ![image](a.p'), 'Voir ');
+  assert.equal(holdUnfinishedLink('Voir [le fichier](src/a.ts) ici'), 'Voir [le fichier](src/a.ts) ici');
+  assert.equal(holdUnfinishedLink('Voir [le fichier](src/a.ts)'), 'Voir [le fichier](src/a.ts)');
+  assert.equal(holdUnfinishedLink('- [x] fait'), '- [x] fait');
+  assert.equal(holdUnfinishedLink('a[0\nsuite'), 'a[0\nsuite'); // (a line ends it: not a link)
+  assert.equal(holdUnfinishedLink('```js\nconst a = b['), '```js\nconst a = b['); // (in code)
+  assert.equal(holdUnfinishedLink('le code `a[0'), 'le code `a[0');
 });
