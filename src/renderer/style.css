@@ -1546,10 +1546,10 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent); 
 .line-peek {
   inset: auto; margin: 0; position: fixed; z-index: 100; pointer-events: none;
   width: min(560px, calc(100vw - 12px)); max-height: min(420px, 60vh); overflow: hidden; padding: 0;
-  display: flex; flex-direction: column; border-radius: 10px;
+  flex-direction: column; border-radius: 10px;
   background: var(--sheet-solid); border: 1px solid var(--glass-edge); box-shadow: var(--float); color: var(--text);
 }
-.line-peek:popover-open { animation: peek-in 0.12s ease-out; }
+.line-peek:popover-open { display: flex; animation: peek-in 0.12s ease-out; } /* (only open: a display of its own would keep it shown, closed) */
 @keyframes peek-in { from { opacity: 0; transform: translateY(3px); } }
 .peek-head { display: flex; gap: 10px; align-items: baseline; padding: 7px 12px; border-bottom: 1px solid var(--border); font: 12.5px/1.4 var(--ui); }
 .peek-name { flex: 1; min-width: 0; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
