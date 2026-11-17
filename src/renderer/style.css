@@ -1544,7 +1544,7 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent); 
 
 /* A link to lines of a file, hovered: the passage, in a floating bubble. */
 .line-peek {
-  inset: auto; margin: 0; position: fixed; z-index: 100; pointer-events: none;
+  inset: auto; margin: 0; position: fixed; z-index: 100; cursor: pointer; /* (hovered, it stays; a click opens the file there) */
   width: min(560px, calc(100vw - 12px)); max-height: min(420px, 60vh); overflow: hidden; padding: 0;
   flex-direction: column; border-radius: 10px;
   background: var(--sheet-solid); border: 1px solid var(--glass-edge); box-shadow: var(--float); color: var(--text);
@@ -1554,7 +1554,7 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent); 
 .peek-head { display: flex; gap: 10px; align-items: baseline; padding: 7px 12px; border-bottom: 1px solid var(--border); font: 12.5px/1.4 var(--ui); }
 .peek-name { flex: 1; min-width: 0; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .peek-lines { color: var(--muted); white-space: nowrap; }
-.peek-body { overflow: hidden; }
+.peek-body { min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .peek-code { display: grid; grid-template-columns: max-content 1fr; column-gap: 12px; padding: 10px 12px; font: 12.5px/1.55 var(--mono); background: transparent; }
 .peek-n { color: var(--muted); text-align: right; user-select: none; }
 .peek-code code { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }

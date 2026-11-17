@@ -1976,7 +1976,8 @@ for (const area of [...panes.map((p) => p.transcript), $('agentPanelBody')]) {
     peekTimer = setTimeout(() => void showPeek(a, p, link.path, lines), 250);
   });
   area.addEventListener('mouseout', (e) => {
-    if (peekFor && !peekFor.contains(e.relatedTarget as Node | null)) hidePeek();
+    // (not shown yet: the link left, no bubble; shown: the pointer may be on its way to it)
+    if (peekFor && !peek.matches(':popover-open') && !peekFor.contains(e.relatedTarget as Node | null)) hidePeek();
   });
 }
 
@@ -1986,13 +1987,24 @@ peek.popover = 'manual';
 let peekFor: HTMLElement | null = null;
 let peekTimer: ReturnType<typeof setTimeout> | null = null;
 let peekWatch: ReturnType<typeof setInterval> | null = null;
+let peekSeen = 0; // (when the pointer was last on the link or the bubble)
+let peekOpen: (() => void) | null = null; // (a click on the bubble: the file at these lines)
+const PEEK_GRACE = 300; // (ms to cross from the link to the bubble)
+/** The point (page pixels) is on the link hovered, or on its bubble. */
+function onPeek(x: number, y: number) {
+  const inside = (c: DOMRect, slack: number) => x >= c.left - slack && x <= c.right + slack && y >= c.top - slack && y <= c.bottom + slack;
+  return Boolean(peekFor?.isConnected && [...peekFor.getClientRects()].some((c) => inside(c, 2)))
+    || (peek.matches(':popover-open') && inside(peek.getBoundingClientRect(), 0));
+}
 function hidePeek() {
   if (peekTimer) clearTimeout(peekTimer);
   if (peekWatch) clearInterval(peekWatch);
   peekTimer = peekWatch = null;
   peekFor = null;
+  peekOpen = null;
   if (peek.matches(':popover-open')) peek.hidePopover();
 }
+peek.addEventListener('click', () => { const open = peekOpen; hidePeek(); open?.(); });
 async function showPeek(a: HTMLElement, p: Pane, path: string, { from, to }: Lines) {
   const f = await inPane(p, () => window.api.readFile(path)).catch(() => null);
   if (peekFor !== a) return; // (the pointer left meanwhile)
@@ -2021,15 +2033,17 @@ async function showPeek(a: HTMLElement, p: Pane, path: string, { from, to }: Lin
   const below = r.bottom + 8 + t.height <= innerHeight - 6 || r.top - 8 - t.height < 6;
   peek.style.top = `${below ? Math.min(r.bottom + 8, innerHeight - t.height - 6) : r.top - 8 - t.height}px`;
   peek.style.left = `${Math.max(6, Math.min(r.left, innerWidth - t.width - 6))}px`;
-  // While it shows: the pointer's real place, asked of the app (the page's events can miss it leaving).
+  peekOpen = () => { if (p !== focused) focusPane(p); void openFile(path, { tab: true, lines: { from, to } }); };
+  peekSeen = performance.now();
+  // While it shows: the pointer's real place, asked of the app (the page's events can miss it
+  // leaving). On the link or the bubble it stays; off both a moment, it goes.
   peekWatch = setInterval(() => {
     void window.api.cursor().then((at) => {
       if (peekFor !== a) return;
-      const box = a.getBoundingClientRect();
-      const on = a.isConnected && at && [...a.getClientRects()].some((c) => at.x >= c.left - 2 && at.x <= c.right + 2 && at.y >= c.top - 2 && at.y <= c.bottom + 2);
-      if (!on || !box.width) hidePeek();
+      if (at && onPeek(at.x, at.y)) peekSeen = performance.now();
+      else if (performance.now() - peekSeen > PEEK_GRACE) hidePeek();
     }, () => {});
-  }, 150);
+  }, 100);
 }
 /** Highlighted HTML cut at its line breaks, each line with its spans closed and opened again. */
 function htmlLines(html: string): string[] {
@@ -2049,12 +2063,14 @@ function htmlLines(html: string): string[] {
   out.push(line);
   return out;
 }
-// (the link left by any way, even redrawn under the pointer: the bubble goes)
+// (the link and its bubble left by any way, even redrawn under the pointer: the bubble goes,
+// after a moment to cross from one to the other once it shows)
 document.addEventListener('mousemove', (e) => {
-  if (peekFor && !(peekFor.isConnected && peekFor.contains(e.target as Node))) hidePeek();
+  if (!peekFor) return;
+  if (onPeek(e.clientX, e.clientY)) peekSeen = performance.now();
+  else if (!peek.matches(':popover-open') || performance.now() - peekSeen > PEEK_GRACE) hidePeek();
 });
-document.documentElement.addEventListener('mouseleave', hidePeek);
-document.addEventListener('scroll', hidePeek, true);
+document.addEventListener('scroll', (e) => { if (!peek.contains(e.target as Node)) hidePeek(); }, true); // (its own scroll: it stays)
 window.addEventListener('blur', hidePeek);
 
 // ---------- ⌘F: search the conversation worked in, or the file in the viewer (the one clicked last) ----------

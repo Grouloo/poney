@@ -98,7 +98,8 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
 - **Quote a passage**: select text, "❝ Citer" adds it to the input as a quote (formulas as their LaTeX source).
 - **Links in answers**: a web link opens in the browser; a link to a file (relative, absolute or `file://`) opens it
   in the side panel, in a tab of its own. Lines after it (`a.ts:12`, `a.ts:12-20`, `#L12-L20`) are brought into
-  view and stay highlighted in its tab; hovering such a link shows the passage in a floating bubble (40 lines at most). A file outside the project is shown read-only, marked "hors du projet". While an answer is
+  view and stay highlighted in its tab; hovering such a link shows the passage in a floating bubble (40 lines at most), which stays while hovered,
+  scrolls, and opens the file there on a click. A file outside the project is shown read-only, marked "hors du projet". While an answer is
   written, a link is shown only once whole: the text does not jump when it becomes one.
 - **Copy or save an answer**: under the last answer of each turn, one button copies its Markdown, another saves it
   as a `.md` file (Downloads by default, named after the conversation).
