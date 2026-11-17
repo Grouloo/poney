@@ -2452,11 +2452,27 @@ function drawStreaming() {
     b.bubble.innerHTML = markdown(text) + (live || (pending || b.toolPending ? `<p class="muted"><span class="spin">◌</span> prépare une action${tool}…</p>` : ''));
     showImages(b.bubble);
     fadeInText(b);
+    placeCaret(b.bubble);
     if (liveBubble === b) renderLivePanel();
   }
   dirty.clear();
   drawCost = performance.now() - t0;
   forPanes(() => scrollDown());
+}
+
+/** The blinking caret right after the last character written (not alone on a line under the last block). */
+function placeCaret(bubble: HTMLElement) {
+  const walker = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => n.parentElement?.closest('.muted, .live-action, .katex, .math') ? NodeFilter.FILTER_REJECT
+      : n.textContent?.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
+  });
+  let last: Node | null = null;
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) last = n;
+  if (!last || bubble.querySelector('.muted, .live-action')) return; // (nothing yet, or an action being prepared: its own sign)
+  const caret = document.createElement('span');
+  caret.className = 'caret';
+  const after = last.parentElement?.classList.contains('fresh') ? last.parentElement : last; // (out of the fade of the text just come)
+  after.parentNode?.insertBefore(caret, after.nextSibling);
 }
 
 // The text of an answer comes in at each redraw: its new pieces fade in. The bubble is drawn

@@ -202,7 +202,8 @@ body:has(dialog[open]) .topbar { -webkit-app-region: no-drag; }
 .bubble tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--panel-2) 45%, transparent); }
 .bubble .math { overflow-x: auto; overflow-y: hidden; margin: 4px 0 10px; }
 .bubble .katex { font-size: 1.08em; position: relative; } /* holds KaTeX's hidden MathML, which otherwise stretched the page */
-.cursor::after { content: '▍'; animation: blink 1s steps(2) infinite; color: var(--accent); }
+/* The caret while an answer is written: after its last character, or alone before the first one. */
+.bubble.cursor .caret::after, .bubble.cursor:not(:has(.caret))::after { content: '▍'; animation: blink 1s steps(2) infinite; color: var(--accent); }
 @keyframes blink { 50% { opacity: 0; } }
 
 /* ---------- action cards ---------- */
