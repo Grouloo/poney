@@ -1985,9 +1985,11 @@ const peek = document.body.appendChild(div('line-peek'));
 peek.popover = 'manual';
 let peekFor: HTMLElement | null = null;
 let peekTimer: ReturnType<typeof setTimeout> | null = null;
+let peekWatch: ReturnType<typeof setInterval> | null = null;
 function hidePeek() {
   if (peekTimer) clearTimeout(peekTimer);
-  peekTimer = null;
+  if (peekWatch) clearInterval(peekWatch);
+  peekTimer = peekWatch = null;
   peekFor = null;
   if (peek.matches(':popover-open')) peek.hidePopover();
 }
@@ -2019,6 +2021,15 @@ async function showPeek(a: HTMLElement, p: Pane, path: string, { from, to }: Lin
   const below = r.bottom + 8 + t.height <= innerHeight - 6 || r.top - 8 - t.height < 6;
   peek.style.top = `${below ? Math.min(r.bottom + 8, innerHeight - t.height - 6) : r.top - 8 - t.height}px`;
   peek.style.left = `${Math.max(6, Math.min(r.left, innerWidth - t.width - 6))}px`;
+  // While it shows: the pointer's real place, asked of the app (the page's events can miss it leaving).
+  peekWatch = setInterval(() => {
+    void window.api.cursor().then((at) => {
+      if (peekFor !== a) return;
+      const box = a.getBoundingClientRect();
+      const on = a.isConnected && at && [...a.getClientRects()].some((c) => at.x >= c.left - 2 && at.x <= c.right + 2 && at.y >= c.top - 2 && at.y <= c.bottom + 2);
+      if (!on || !box.width) hidePeek();
+    }, () => {});
+  }, 150);
 }
 /** Highlighted HTML cut at its line breaks, each line with its spans closed and opened again. */
 function htmlLines(html: string): string[] {

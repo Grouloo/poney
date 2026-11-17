@@ -1312,6 +1312,15 @@ handle('files:saveImage', [isString], async (src) => {
   await fs.promises.copyFile(file, r.filePath);
   return r.filePath;
 });
+// Where the pointer is, in the window's page: the page's own events miss some moves (over the
+// bar that moves the window, or what is drawn again under the pointer).
+handle('window:cursor', [], () => {
+  if (!win || win.isDestroyed()) return null;
+  const p = screen.getCursorScreenPoint();
+  const b = win.getContentBounds();
+  const zoom = win.webContents.getZoomFactor(); // (⌘+: the page's pixels are larger)
+  return { x: (p.x - b.x) / zoom, y: (p.y - b.y) / zoom };
+});
 // (the page's own clipboard wants it focused)
 handle('clipboard:write', [isString], (text) => clipboard.writeText(text));
 // An answer of the agent, saved as Markdown where the user says (Downloads by default).
