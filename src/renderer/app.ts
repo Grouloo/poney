@@ -2005,9 +2005,10 @@ async function showPeek(a: HTMLElement, p: Pane, path: string, { from, to }: Lin
     const ext = name.includes('.') ? name.split('.').pop()!.toLowerCase() : name.toLowerCase();
     const lang = EXT_LANG[ext];
     const html = lang && hljs.getLanguage(lang) ? hljs.highlight(text, { language: lang, ignoreIllegals: true }).value : esc(text);
-    const numbers = Array.from({ length: last - from + 1 }, (_, i) => from + i).join('\n');
+    // (a row per line: a long one wraps, its number stays beside it)
+    const rows = htmlLines(html).map((line, i) => `<span class="peek-n">${from + i}</span><code>${line || ' '}</code>`).join('');
     const more = Math.min(to, all.length) > last ? `<div class="peek-more">… ${Math.min(to, all.length) - last} lignes de plus</div>` : '';
-    body = `<div class="code-view"><div class="gutter">${numbers}</div><pre><code class="hljs">${html}</code></pre></div>${more}`;
+    body = `<div class="peek-code hljs">${rows}</div>${more}`;
   }
   const where = from === to ? `ligne ${from}` : `lignes ${from}–${to}`;
   peek.innerHTML = `<div class="peek-head"><span class="peek-name"></span><span class="peek-lines">${where}</span></div><div class="peek-body">${body}</div>`;
@@ -2019,6 +2020,29 @@ async function showPeek(a: HTMLElement, p: Pane, path: string, { from, to }: Lin
   peek.style.top = `${below ? Math.min(r.bottom + 8, innerHeight - t.height - 6) : r.top - 8 - t.height}px`;
   peek.style.left = `${Math.max(6, Math.min(r.left, innerWidth - t.width - 6))}px`;
 }
+/** Highlighted HTML cut at its line breaks, each line with its spans closed and opened again. */
+function htmlLines(html: string): string[] {
+  const out: string[] = [];
+  const open: string[] = [];
+  let line = '';
+  for (const part of html.split(/(<span[^>]*>|<\/span>|\n)/)) {
+    if (part === '\n') {
+      out.push(line + '</span>'.repeat(open.length));
+      line = open.join('');
+    } else {
+      if (part.startsWith('<span')) open.push(part);
+      else if (part === '</span>') open.pop();
+      line += part;
+    }
+  }
+  out.push(line);
+  return out;
+}
+// (the link left by any way, even redrawn under the pointer: the bubble goes)
+document.addEventListener('mousemove', (e) => {
+  if (peekFor && !(peekFor.isConnected && peekFor.contains(e.target as Node))) hidePeek();
+});
+document.documentElement.addEventListener('mouseleave', hidePeek);
 document.addEventListener('scroll', hidePeek, true);
 window.addEventListener('blur', hidePeek);
 
