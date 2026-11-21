@@ -286,7 +286,11 @@ export class ModelEngine {
     const proc = this.spawn(binary, args, { env: { ...process.env, LLAMA_API_KEY: s.key }, stdio: ['ignore', 'ignore', 'pipe'] });
     s.proc = proc;
     let stderr = '';
-    proc.stderr?.on('data', (d: Buffer) => { stderr = (stderr + String(d)).slice(-2000); });
+    let head = ''; // (the cause of a failed load comes early, before the clean-up lines)
+    proc.stderr?.on('data', (d: Buffer) => {
+      if (head.length < 16000) head += String(d);
+      stderr = (stderr + String(d)).slice(-2000);
+    });
     const end: { exited: boolean } = { exited: false };
     s.exited = new Promise<void>((resolve) => proc.once('exit', () => { end.exited = true; resolve(); }));
     proc.once('error', () => { end.exited = true; });
@@ -300,7 +304,8 @@ export class ModelEngine {
     for (;;) {
       if (end.exited || Date.now() > deadline) {
         proc.kill();
-        throw new Error(`Le moteur n’a pas pu charger ${s.model.name}${stderr ? ` : ${stderr.trim().split('\n').slice(-2).join(' ')}` : '.'}`);
+        const cause = loadFailure(head, stderr);
+        throw new Error(`Le moteur n’a pas pu charger ${s.model.name}${cause ? ` : ${cause}` : '.'}`);
       }
       try {
         const res = await this.fetchFn(`http://127.0.0.1:${s.port}/health`, { signal: AbortSignal.timeout(2000) });
@@ -412,6 +417,14 @@ export class ModelEngine {
 }
 
 /** The promise, or a rejection as soon as the signal aborts. */
+/** Why llama-server could not load a model, from what it wrote: its own error rather than its last lines. */
+export function loadFailure(head: string, tail: string): string {
+  const lines = `${head}\n${tail}`.split('\n');
+  const cause = lines.map((l) => /error loading model: (.+)/.exec(l)?.[1]).find(Boolean)
+    ?? lines.map((l) => /^[\d.]+ E (?!srv)\S+\s+(.+)/.exec(l)?.[1]).find(Boolean);
+  return (cause ?? tail.trim().split('\n').slice(-2).join(' ')).trim();
+}
+
 function untilAborted<T>(p: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return p;
   if (signal.aborted) return Promise.reject(signal.reason ?? new Error('aborted'));
