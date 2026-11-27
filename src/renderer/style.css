@@ -1566,6 +1566,8 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent); 
 body.text-mode #chats, body.text-mode .layout > .viewer, body.text-mode #dropZone, body.text-mode #convHead, body.text-mode #splitHeads, body.text-mode #convSettingsBtn,
 body.text-mode #sidebar, body.text-mode .deck-tab, body.text-mode #filesBar .deck-swap { display: none; }
 body.text-mode .text-mode-btn { color: var(--accent); }
+.text-mode-btn { display: inline-flex; align-items: center; justify-content: center; align-self: stretch; }
+.text-mode-btn svg { display: block; }
 body.text-mode #filesBar { z-index: 2; transform: none; filter: none; background: var(--side), color-mix(in srgb, var(--sheet-solid) 68%, transparent); }
 body.text-mode #filesBar > * { -webkit-mask-image: none; mask-image: none; }
 body.text-mode .deck { width: 270px; }
