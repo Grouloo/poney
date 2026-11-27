@@ -546,7 +546,6 @@ const tm = {
   text: $<HTMLTextAreaElement>('tmText'),
   model: $<HTMLSelectElement>('tmModel'),
   length: $<HTMLSelectElement>('tmLength'),
-  where: $<HTMLSelectElement>('tmWhere'),
   status: $('tmStatus'),
   go: $<HTMLButtonElement>('tmGo'),
   undo: $<HTMLButtonElement>('tmUndo'),
@@ -555,15 +554,12 @@ const tm = {
   fresh: $<HTMLButtonElement>('tmNew'),
 };
 type TmWhere = 'end' | 'cursor' | 'selection';
-const isTmWhere = (v: string): v is TmWhere => v === 'end' || v === 'cursor' || v === 'selection';
 /** The completion going on (id -1 until the main process names it) and where its text goes. */
 let tmRun: { id: number; start: number; end: number; replaced: string; stopping?: boolean } | null = null;
 /** The last text written, while it is still there as written ("Retirer"), and the passage it replaced. */
 let tmLast: { start: number; text: string; replaced: string } | null = null;
 /** The file edited (its path in the files panel's folder), or null: the draft. */
 let tmDoc: { path: string; pane: Pane; saved: string } | null = null;
-/** The place chosen before a selection made it "À la place de la sélection". */
-let tmWhereBefore: TmWhere | null = null;
 const tmStore = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch {} };
 const tmLoad = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 const inTextMode = () => document.body.classList.contains('text-mode');
@@ -608,7 +604,8 @@ function tmSetRunning(running: boolean) {
   tm.text.readOnly = running;
   tm.go.textContent = running ? 'Arrêter' : 'Écrire';
   tm.go.classList.toggle('stop', running);
-  for (const control of [tm.model, tm.length, tm.where, tm.save, tm.fresh]) control.disabled = running;
+  for (const control of [tm.model, tm.length, tm.save, tm.fresh]) control.disabled = running;
+  if (running) tmHideHere();
   tm.undo.classList.toggle('hidden', running || !tmLast);
 }
 
@@ -682,12 +679,11 @@ function tmNew() {
 }
 
 /** The place written: the end, the cursor (the text after it seen by the models that can fill a gap), or the selection, replaced. */
-async function tmStart() {
+async function tmStart(where: TmWhere = 'end') {
   if (tmRun) return;
   const [provider, model] = tm.model.value.split('\n');
   if (!provider || !model) return tmShowStatus('Aucun modèle local : ajoutez-en un dans les réglages.', true);
   const value = tm.text.value;
-  const where = isTmWhere(tm.where.value) ? tm.where.value : 'cursor';
   const { selectionStart: from, selectionEnd: to } = tm.text;
   if (where === 'selection' && from === to) return tmShowStatus('Sélectionnez d’abord le passage que le modèle doit remplacer.', true);
   const start = where === 'end' ? value.length : where === 'selection' ? from : to;
@@ -772,8 +768,8 @@ function setTextMode(on: boolean) {
 $<HTMLButtonElement>('textModeBtn').dataset.tip = 'Mode texte : un modèle local écrit dans vos fichiers';
 $<HTMLButtonElement>('textModeBtn').onclick = () => setTextMode(!inTextMode());
 tm.text.placeholder = 'Commencez un texte, ou ouvrez un fichier du panneau : un modèle local écrit la suite (⌘↵).';
-tm.go.dataset.tip = 'Écrire à l’endroit choisi (⌘↵)';
-tm.go.onclick = () => (tmRun ? tmStop() : void tmStart());
+tm.go.dataset.tip = 'Écrire la suite, à la fin du texte (⌘↵)';
+tm.go.onclick = () => (tmRun ? tmStop() : void tmStart('end'));
 tm.save.onclick = () => void tmSave();
 tm.fresh.onclick = tmNew;
 tm.fresh.dataset.tip = 'Un nouveau brouillon';
@@ -793,27 +789,62 @@ tm.model.onchange = () => tmStore('textModel', tm.model.value);
 tm.length.value = tmLoad('textLength') ?? '256';
 if (!tm.length.value) tm.length.value = '256';
 tm.length.onchange = () => tmStore('textLength', tm.length.value);
-tm.where.value = tmLoad('textWhere') ?? 'end';
-if (!tm.where.value) tm.where.value = 'end';
-tm.where.onchange = () => {
-  tmWhereBefore = null;
-  tmStore('textWhere', tm.where.value);
-};
-/** A selection made: the model writes in its place (the place chosen before comes back once it is gone). */
-function tmFollowSelection() {
-  if (tmRun) return;
-  const selected = tm.text.selectionStart !== tm.text.selectionEnd;
-  if (selected && tm.where.value !== 'selection' && isTmWhere(tm.where.value)) {
-    tmWhereBefore = tm.where.value;
-    tm.where.value = 'selection';
-  } else if (!selected && tmWhereBefore) {
-    tm.where.value = tmWhereBefore;
-    tmWhereBefore = null;
-  }
+// Writing elsewhere than at the end: a button by the selection ("Remplacer") or by the cursor placed in the text ("Écrire ici").
+const tmHere = document.createElement('button');
+tmHere.className = 'quote-btn hidden';
+tmHere.type = 'button';
+document.body.appendChild(tmHere);
+let tmHereWhere: TmWhere | null = null;
+function tmHideHere() {
+  tmHere.classList.add('hidden');
+  tmHereWhere = null;
 }
-for (const type of ['mouseup', 'keyup', 'select']) tm.text.addEventListener(type, tmFollowSelection);
+/** Where a place of the textarea is drawn (its line's bottom), measured on a copy of it. */
+function tmCaretPoint(at: number) {
+  const area = tm.text;
+  const style = getComputedStyle(area);
+  const copy = document.createElement('div');
+  for (const p of ['font', 'letterSpacing', 'lineHeight', 'padding', 'border', 'boxSizing', 'tabSize', 'wordSpacing'] as const) copy.style[p] = style[p];
+  const box = area.getBoundingClientRect();
+  copy.style.cssText += `;position:fixed;visibility:hidden;left:${box.left}px;top:${box.top}px;width:${area.clientWidth}px;white-space:pre-wrap;overflow-wrap:anywhere;`;
+  copy.textContent = area.value.slice(0, at);
+  const mark = copy.appendChild(document.createElement('span'));
+  mark.textContent = '​';
+  document.body.appendChild(copy);
+  const r = mark.getBoundingClientRect();
+  copy.remove();
+  return { x: r.left, y: r.bottom - area.scrollTop, inside: r.bottom - area.scrollTop > box.top && r.top - area.scrollTop < box.bottom };
+}
+function tmShowHere(byMouse: boolean) {
+  if (tmRun || document.activeElement !== tm.text) return tmHideHere();
+  const { selectionStart: from, selectionEnd: to, value } = tm.text;
+  const atEnd = !value.slice(to).trim();
+  const where: TmWhere | null = from !== to ? 'selection' : byMouse && !atEnd ? 'cursor' : null;
+  if (!where) return tmHideHere();
+  const point = tmCaretPoint(to);
+  if (!point.inside) return tmHideHere();
+  tmHereWhere = where;
+  tmHere.textContent = where === 'selection' ? '✎ Remplacer' : '✎ Écrire ici';
+  tmHere.dataset.tip = where === 'selection' ? 'Le modèle écrit à la place de la sélection' : 'Le modèle écrit à cet endroit, en tenant compte de la suite si possible';
+  tmHere.classList.remove('hidden');
+  const w = tmHere.offsetWidth;
+  tmHere.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, point.x - w / 2))}px`;
+  tmHere.style.top = `${Math.min(window.innerHeight - 40, point.y + 6)}px`;
+}
+tmHere.addEventListener('mousedown', (e) => e.preventDefault()); // (the selection and the focus stay)
+tmHere.onclick = () => {
+  const where = tmHereWhere;
+  tmHideHere();
+  if (where) void tmStart(where);
+};
+tm.text.addEventListener('mouseup', () => setTimeout(() => tmShowHere(true), 0)); // (a click in a selection: once it is gone)
+tm.text.addEventListener('keyup', (e) => { if (e.shiftKey || e.key === 'Shift') tmShowHere(false); else tmHideHere(); });
+tm.text.addEventListener('scroll', tmHideHere);
+tm.text.addEventListener('blur', tmHideHere);
+document.addEventListener('mousedown', (e) => { if (e.target !== tmHere && e.target !== tm.text) tmHideHere(); });
 let tmDraftTimer = 0;
 tm.text.addEventListener('input', () => {
+  tmHideHere();
   tmLast = null;
   tm.undo.classList.add('hidden');
   tmShowFile();
@@ -823,7 +854,7 @@ tm.text.addEventListener('input', () => {
 tm.text.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
     e.preventDefault();
-    if (!tmRun) void tmStart();
+    if (!tmRun) void tmStart('end');
   } else if ((MAC ? e.metaKey : e.ctrlKey) && e.key.toLowerCase() === 's') {
     e.preventDefault();
     void tmSave();

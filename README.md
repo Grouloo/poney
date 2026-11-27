@@ -191,14 +191,14 @@ no conversation.
 - **The text**: a click on a file of the files panel opens it there (⌘S saves it). Without a file, the text is a
   draft the app keeps; *Enregistrer* puts it in a new file, in the panel's folder by default, which is then the file
   edited. *Nouveau* starts a new draft.
-- **Where the model writes**: *À la fin* of the text, *Au curseur*, or *À la place de la sélection* (a placeholder
-  such as `[NOM]`; a selection picks this one by itself). At the cursor or in place of a selection, a model trained
-  to fill a gap also sees the text after it (llama-server's `/infill`, Ollama's `suffix`). Other models only see what
-  comes before; in place of a selection, they stop at the end of the line (or of the paragraph, for a selection of
-  several lines).
-- ⌘↵ or *Écrire* starts it, Esc or *Arrêter* stops it, *Retirer* takes back what was written (and puts the selection
-  back). The length (*Courte*, *Moyenne*, *Longue*: 64, 256 or 1024 tokens at most), the model and the place are
-  kept between launches. Opening a conversation leaves the mode.
+- **Where the model writes**: *Écrire* (⌘↵) always goes on at the end of the text. A button by the text writes
+  elsewhere, like the conversation's *Citer*: *Remplacer* under a selection (a placeholder such as `[NOM]`), *Écrire
+  ici* where a click put the cursor in the text. There, a model trained to fill a gap also sees the text after it
+  (llama-server's `/infill`, Ollama's `suffix`). Other models only see what comes before; in place of a selection,
+  they stop at the end of the line (or of the paragraph, for a selection of several lines).
+- Esc or *Arrêter* stops it, *Retirer* takes back what was written (and puts the selection
+  back). The length (*Courte*, *Moyenne*, *Longue*: 64, 256 or 1024 tokens at most) and the model are kept between
+  launches. Opening a conversation leaves the mode.
 
 ### Settings
 
