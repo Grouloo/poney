@@ -184,12 +184,21 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
 
 ### Text mode
 
-The button beside ☰ in the top bar opens a page for writing: a local model (Poney's engine, Ollama or an
-OpenAI-compatible server, never a Claude model) writes what follows the text before the cursor, as a plain completion
-(`/v1/completions`, or Ollama's `/api/generate` in raw mode): no chat template, no tools, no conversation. ⌘↵ or
-*Continuer* starts it, Esc or *Arrêter* stops it, *Retirer la suite* takes the last suite back out. The model, the
-length (*Courte*, *Moyenne*, *Longue*: 64, 256 or 1024 tokens) and the text are kept between launches. Opening a
-conversation leaves the mode.
+The button beside ☰ in the top bar opens a page for writing, with the files panel beside it. A local model (Poney's
+engine, Ollama or an OpenAI-compatible server, never a Claude model) writes in the text: no chat template, no tools,
+no conversation.
+
+- **The text**: a click on a file of the files panel opens it there (⌘S saves it). Without a file, the text is a
+  draft the app keeps; *Enregistrer* puts it in a new file, in the panel's folder by default, which is then the file
+  edited. *Nouveau* starts a new draft.
+- **Where the model writes**: *À la fin* of the text, *Au curseur*, or *À la place de la sélection* (a placeholder
+  such as `[NOM]`; a selection picks this one by itself). At the cursor or in place of a selection, a model trained
+  to fill a gap also sees the text after it (llama-server's `/infill`, Ollama's `suffix`). Other models only see what
+  comes before; in place of a selection, they stop at the end of the line (or of the paragraph, for a selection of
+  several lines).
+- ⌘↵ or *Écrire* starts it, Esc or *Arrêter* stops it, *Retirer* takes back what was written (and puts the selection
+  back). The length (*Courte*, *Moyenne*, *Longue*: 64, 256 or 1024 tokens at most), the model and the place are
+  kept between launches. Opening a conversation leaves the mode.
 
 ### Settings
 

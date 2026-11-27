@@ -1145,7 +1145,7 @@ fieldset label.check input { width: auto; }
 .file-editor {
   display: block; width: 100%; height: 100%; box-sizing: border-box; margin: 0; padding: 10px 14px; resize: none;
   border: none; outline: none; background: transparent; color: var(--text); tab-size: 4;
-  font: 13px/1.5 var(--mono); white-space: pre; overflow: auto;
+  font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: hidden; overflow-y: auto;
 }
 
 /* ---------- quoting a passage ---------- */
@@ -1562,22 +1562,30 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent); 
 .peek-none, .peek-more { padding: 8px 12px; color: var(--muted); font: 12.5px/1.4 var(--ui); }
 .peek-more { padding-top: 0; }
 
-/* ---------- the text mode: a local model continues the text written ---------- */
-body.text-mode .layout, body.text-mode #convHead, body.text-mode #splitHeads, body.text-mode #convSettingsBtn { display: none; }
+/* ---------- the text mode: a local model writes in the text; the files panel stays beside it ---------- */
+body.text-mode #chats, body.text-mode .layout > .viewer, body.text-mode #dropZone, body.text-mode #convHead, body.text-mode #splitHeads, body.text-mode #convSettingsBtn,
+body.text-mode #sidebar, body.text-mode .deck-tab, body.text-mode #filesBar .deck-swap { display: none; }
 body.text-mode .text-mode-btn { color: var(--accent); }
-.text-mode { flex: 1; display: flex; justify-content: center; min-height: 0; padding: 2px 12px 12px; }
+body.text-mode #filesBar { z-index: 2; transform: none; filter: none; background: var(--side), color-mix(in srgb, var(--sheet-solid) 68%, transparent); }
+body.text-mode #filesBar > * { -webkit-mask-image: none; mask-image: none; }
+body.text-mode .deck { width: 270px; }
+.text-mode { flex: 1; min-width: 0; display: flex; justify-content: center; min-height: 0; }
 .tm-page {
-  flex: 1; max-width: 860px; display: flex; flex-direction: column; min-height: 0;
+  flex: 1; max-width: 900px; min-width: 0; display: flex; flex-direction: column; min-height: 0;
   border: 1px solid var(--glass-edge); border-radius: 16px; box-shadow: var(--float);
   background: color-mix(in srgb, var(--sheet-solid) 72%, transparent); backdrop-filter: blur(24px) saturate(150%); overflow: hidden;
 }
+.tm-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px 8px 18px; border-bottom: 1px solid var(--border); }
+.tm-file { flex: 1; min-width: 0; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.tm-file.dirty::after { content: ' ●'; color: var(--accent); }
 .tm-text {
   flex: 1; min-height: 0; resize: none; border: none; outline: none; background: transparent; color: var(--text);
-  padding: 28px 36px; font: 16.5px/1.7 var(--chat); -webkit-text-stroke: var(--chat-stroke) currentColor;
+  padding: 24px 36px; font: 16.5px/1.7 var(--chat); -webkit-text-stroke: var(--chat-stroke) currentColor;
+  white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: hidden;
 }
 .tm-text[readonly] { caret-color: transparent; }
-.tm-bar { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--border); }
-.tm-status { flex: 1; min-width: 0; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tm-bar { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+.tm-status { flex: 1; min-width: 80px; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tm-status.error { color: var(--err); }
-#tmModel { max-width: 280px; }
+#tmModel { max-width: 240px; }
 body.text-mode .bar-side.right { grid-column: 3; }

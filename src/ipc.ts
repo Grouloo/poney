@@ -163,7 +163,7 @@ export interface Channels {
   'engine:setOptions': [[patch: Partial<EngineSettings>], PublicSettings];
   'agent:send': [[text: string, turnId?: string, viewing?: Viewing | null], boolean];
   /** The text mode: a local model continues `prompt` (its pieces come as CompletionEvent); the id of the run. */
-  'completion:start': [[prompt: string, provider: string, model: string, maxTokens: number], number];
+  'completion:start': [[prompt: string, provider: string, model: string, maxTokens: number, suffix: string, stop: string[]], number];
   'completion:stop': [[id: number], void];
   'agent:rewind': [[turnId: string], { events: AgentEvent[] }];
   'agent:resumeFrom': [[actId: number, edited?: ToolArgs], { events: AgentEvent[] }];
@@ -214,6 +214,8 @@ export interface Channels {
   'files:image': [[src: string], string | null];
   'files:saveImage': [[src: string], string | null];
   'files:saveText': [[text: string, name: string], string | null];
+  /** A new file, its place chosen in a dialog (in the files panel's folder first): its path in that folder, if it is in it. */
+  'files:saveAs': [[text: string, name: string], { path: string; rel: string | null } | null];
   'clipboard:write': [[text: string], void];
   'window:cursor': [[], { x: number; y: number } | null];
   'files:imageInto': [[src: string, dir: string], string[]];

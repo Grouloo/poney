@@ -144,6 +144,33 @@
   <div id="dropZone" class="drop-zone"><span></span></div>
   </div>
 
+  <!-- The text mode: a local model writes in the text (no conversation, no tools); the files panel stays beside it. -->
+  <section id="textMode" class="text-mode hidden">
+    <div class="tm-page">
+      <div class="tm-head">
+        <span id="tmFile" class="tm-file"></span>
+        <button id="tmNew" class="ghost" type="button">Nouveau</button>
+        <button id="tmSave" class="ghost" type="button">Enregistrer</button>
+      </div>
+      <textarea id="tmText" class="tm-text" spellcheck="false"></textarea>
+      <div class="tm-bar">
+        <select id="tmModel" class="model-select" data-tip="Modèle local"></select>
+        <select id="tmLength" class="model-select" data-tip="Longueur maximale de ce qui est écrit">
+          <option value="64">Courte</option>
+          <option value="256">Moyenne</option>
+          <option value="1024">Longue</option>
+        </select>
+        <select id="tmWhere" class="model-select" data-tip="Où le modèle écrit">
+          <option value="end">À la fin</option>
+          <option value="cursor">Au curseur</option>
+          <option value="selection">À la place de la sélection</option>
+        </select>
+        <span id="tmStatus" class="tm-status"></span>
+        <button id="tmUndo" class="ghost hidden" type="button">Retirer</button>
+        <button id="tmGo" class="primary" type="button">Écrire</button>
+      </div>
+    </div>
+  </section>
   <section id="viewer" class="viewer hidden">
     <div class="viewer-head">
       <span id="viewerPath" class="viewer-path"></span>
@@ -189,24 +216,6 @@
     <div id="livePanelBody" class="viewer-body live-panel-body"></div>
   </section>
   </div>
-
-  <!-- The text mode: a local model continues the text written (no conversation, no tools). -->
-  <section id="textMode" class="text-mode hidden">
-    <div class="tm-page">
-      <textarea id="tmText" class="tm-text" spellcheck="false" placeholder="Commencez un texte : un modèle local en écrira la suite (⌘↵)."></textarea>
-      <div class="tm-bar">
-        <select id="tmModel" class="model-select" data-tip="Modèle local"></select>
-        <select id="tmLength" class="model-select" data-tip="Longueur de la suite">
-          <option value="64">Courte</option>
-          <option value="256">Moyenne</option>
-          <option value="1024">Longue</option>
-        </select>
-        <span id="tmStatus" class="tm-status"></span>
-        <button id="tmUndo" class="ghost hidden" type="button">Retirer la suite</button>
-        <button id="tmGo" class="primary" type="button">Continuer</button>
-      </div>
-    </div>
-  </section>
 
   <dialog id="projectDialog" class="prompt-dialog nav-dialog settings-dialog">
     <form method="dialog" class="prompt-form">

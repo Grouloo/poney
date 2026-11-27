@@ -732,7 +732,7 @@ handle('providers:remove', [isString], async (id) => {
 // ---------- the text mode: a local model continues a text ----------
 const completions = new Map<number, AbortController>();
 let lastCompletion = 0;
-handle('completion:start', [isString, isString, isString, isNumber], (prompt, providerId, model, maxTokens) => {
+handle('completion:start', [isString, isString, isString, isNumber, isString, isStringArray], (prompt, providerId, model, maxTokens, suffix, stops) => {
   const provider = settings.providers.find((p) => p.id === providerId);
   const why = unavailable(provider);
   if (why || !provider) throw new Error(why ?? 'Fournisseur introuvable.');
@@ -747,7 +747,7 @@ handle('completion:start', [isString, isString, isString, isNumber], (prompt, pr
     try {
       for await (const chunk of streamChat({
         provider: config.provider, baseUrl: config.baseUrl, apiKey: config.apiKey, model: config.model, numCtx: config.numCtx,
-        temperature: config.temperature, maxTokens: Math.max(1, Math.min(4096, Math.round(maxTokens))), prompt, completion: true, signal: stop.signal,
+        temperature: config.temperature, maxTokens: Math.max(1, Math.min(4096, Math.round(maxTokens))), prompt, suffix, stop: stops.slice(0, 4), completion: true, signal: stop.signal,
       })) {
         if (chunk.type === 'text') emit({ type: 'text', text: chunk.text });
         else if (chunk.type === 'status') emit({ type: 'status', text: chunk.text });
@@ -1365,6 +1365,16 @@ handle('files:saveText', [isString, isString], async (text, name) => {
   if (r.canceled || !r.filePath) return null;
   await fs.promises.writeFile(r.filePath, text.endsWith('\n') ? text : `${text}\n`);
   return r.filePath;
+});
+handle('files:saveAs', [isString, isString], async (text, name) => {
+  const folder = resolveInside(viewCwd(), '.', viewScratch()).abs;
+  const base = name.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').trim().slice(0, 80) || 'Texte.txt';
+  const options = { defaultPath: path.join(folder, base), filters: [{ name: 'Texte', extensions: ['txt', 'md'] }, { name: 'Tous les fichiers', extensions: ['*'] }] };
+  const r = await (win ? dialog.showSaveDialog(win, options) : dialog.showSaveDialog(options));
+  if (r.canceled || !r.filePath) return null;
+  await fs.promises.writeFile(r.filePath, text);
+  const rel = path.relative(folder, r.filePath);
+  return { path: r.filePath, rel: rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel.split(path.sep).join('/') : null };
 });
 // Into a folder of the files panel: an image of an answer (copied), files from the Finder (moved).
 const intoFolder = (rel: string) => {

@@ -510,6 +510,10 @@ export interface ChatOptions {
   prompt?: string;
   /** A plain completion of `prompt`: the text goes on as it is, no chat template, no reasoning split. */
   completion?: boolean;
+  /** For a completion: the text after the place written, for a model that can fill a gap (else ignored). */
+  suffix?: string;
+  /** For a completion: where to stop (a plain completion only). */
+  stop?: string[];
 }
 
 export type StreamChat = (opts: ChatOptions) => AsyncIterable<ModelChunk>;

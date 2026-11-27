@@ -107,6 +107,7 @@ const api = {
   readImage: call('files:image'),
   saveImage: call('files:saveImage'),
   saveText: call('files:saveText'),
+  saveAs: call('files:saveAs'),
   copyText: call('clipboard:write'),
   cursor: call('window:cursor'),
   imageInto: call('files:imageInto'),

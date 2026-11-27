@@ -540,22 +540,34 @@ async function refreshModels() {
 }
 window.api.onModelsChanged(refreshModels);
 
-// ---------- The text mode: a local model continues the text written (no conversation, no tools) ----------
+// ---------- The text mode: a local model writes in the text (no conversation, no tools) ----------
+// The text is a file of the files panel (a click there opens it here), or a draft kept by the app until saved.
 const tm = {
   text: $<HTMLTextAreaElement>('tmText'),
   model: $<HTMLSelectElement>('tmModel'),
   length: $<HTMLSelectElement>('tmLength'),
+  where: $<HTMLSelectElement>('tmWhere'),
   status: $('tmStatus'),
   go: $<HTMLButtonElement>('tmGo'),
   undo: $<HTMLButtonElement>('tmUndo'),
+  file: $('tmFile'),
+  save: $<HTMLButtonElement>('tmSave'),
+  fresh: $<HTMLButtonElement>('tmNew'),
 };
+type TmWhere = 'end' | 'cursor' | 'selection';
+const isTmWhere = (v: string): v is TmWhere => v === 'end' || v === 'cursor' || v === 'selection';
 /** The completion going on (id -1 until the main process names it) and where its text goes. */
-let tmRun: { id: number; start: number; end: number; stopping?: boolean } | null = null;
-/** The last suite written, while it is still there as written ("Retirer la suite"). */
-let tmLast: { start: number; text: string } | null = null;
+let tmRun: { id: number; start: number; end: number; replaced: string; stopping?: boolean } | null = null;
+/** The last text written, while it is still there as written ("Retirer"), and the passage it replaced. */
+let tmLast: { start: number; text: string; replaced: string } | null = null;
+/** The file edited (its path in the files panel's folder), or null: the draft. */
+let tmDoc: { path: string; pane: Pane; saved: string } | null = null;
+/** The place chosen before a selection made it "À la place de la sélection". */
+let tmWhereBefore: TmWhere | null = null;
 const tmStore = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch {} };
 const tmLoad = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 const inTextMode = () => document.body.classList.contains('text-mode');
+const tmDirty = () => Boolean(tmDoc && tm.text.value !== tmDoc.saved);
 
 function tmFillModels() {
   const saved = tm.model.value || tmLoad('textModel') || '';
@@ -577,31 +589,126 @@ function tmShowStatus(text: string, error = false) {
   tm.status.title = text;
 }
 
+/** The head: the file's path (a dot while it differs from the disk), or the draft. */
+function tmShowFile() {
+  tm.file.textContent = `‎${tmDoc ? tmDoc.path : 'Brouillon, pas encore enregistré'}`;
+  tm.file.title = tmDoc ? tmDoc.path : 'Choisissez un fichier dans le panneau des fichiers, ou enregistrez ce brouillon';
+  tm.file.classList.toggle('dirty', tmDirty());
+  tm.save.dataset.tip = `${tmDoc ? 'Enregistrer le fichier' : 'Enregistrer dans un nouveau fichier'} (${MAC ? '⌘S' : 'Ctrl+S'})`;
+  document.querySelectorAll<HTMLElement>('.tree .node').forEach((n) => n.classList.toggle('active', Boolean(tmDoc) && n.dataset.path === tmDoc?.path));
+}
+
+/** The text after a change: the draft kept, the head redrawn. */
+function tmChanged() {
+  if (!tmDoc) tmStore('textMode', tm.text.value);
+  tmShowFile();
+}
+
 function tmSetRunning(running: boolean) {
   tm.text.readOnly = running;
-  tm.go.textContent = running ? 'Arrêter' : 'Continuer';
+  tm.go.textContent = running ? 'Arrêter' : 'Écrire';
   tm.go.classList.toggle('stop', running);
-  tm.model.disabled = running;
-  tm.length.disabled = running;
+  for (const control of [tm.model, tm.length, tm.where, tm.save, tm.fresh]) control.disabled = running;
   tm.undo.classList.toggle('hidden', running || !tmLast);
 }
 
+/** A file of the files panel, opened here (its changes asked about first). */
+async function tmOpen(rel: string) {
+  if (tmRun) return tmShowStatus('Attendez la fin de l’écriture, ou arrêtez-la.', true);
+  if (tmDoc?.path === rel) return;
+  if (tmDirty() && !confirm(`Abandonner les modifications de « ${tmDoc?.path.split('/').pop()} » ?`)) return;
+  const pane = paneOfFolder() ?? focused;
+  let f: Viewed;
+  try {
+    f = await inPane(pane, () => window.api.readFile(rel));
+  } catch (e) {
+    return tmShowStatus(errorText(e), true);
+  }
+  if (f.kind !== 'text' || f.truncated || f.outside) return tmShowStatus('Seul un fichier texte du projet s’ouvre ici.', true);
+  tmDoc = { path: f.path, pane, saved: f.content };
+  tm.text.value = f.content;
+  tmLast = null;
+  tmSetRunning(false);
+  tmShowStatus('');
+  tmShowFile();
+  tm.text.focus();
+  tm.text.setSelectionRange(0, 0);
+  tm.text.scrollTop = 0;
+}
+
+async function tmSave() {
+  if (tmRun) return;
+  if (tmDoc) {
+    const doc = tmDoc;
+    const text = tm.text.value;
+    try {
+      await inPane(doc.pane, () => window.api.writeFile(doc.path, text));
+    } catch (e) {
+      return tmShowStatus(errorText(e), true);
+    }
+    doc.saved = text;
+    tmShowFile();
+    return tmShowStatus('Enregistré.');
+  }
+  const pane = paneOfFolder() ?? focused;
+  const first = tm.text.value.trim().split('\n')[0].replace(/[^\p{L}\p{N} '-]+/gu, ' ').trim().slice(0, 40);
+  let saved;
+  try {
+    saved = await inPane(pane, () => window.api.saveAs(tm.text.value, `${first || 'Texte'}.txt`));
+  } catch (e) {
+    return tmShowStatus(errorText(e), true);
+  }
+  if (!saved) return;
+  if (saved.rel) {
+    tmDoc = { path: saved.rel, pane, saved: tm.text.value }; // (from now on, the file is the text edited)
+    tmStore('textMode', '');
+    tmShowFile();
+    tmShowStatus('Enregistré.');
+  } else tmShowStatus(`Enregistré dans ${shortPath(saved.path)} (hors du dossier : le brouillon reste ouvert).`);
+}
+
+/** A new draft (the file left, or the draft emptied). */
+function tmNew() {
+  if (tmRun) return;
+  if (tmDirty() && !confirm(`Abandonner les modifications de « ${tmDoc?.path.split('/').pop()} » ?`)) return;
+  if (!tmDoc && tm.text.value.trim() && !confirm('Effacer ce brouillon ?')) return;
+  tmDoc = null;
+  tm.text.value = '';
+  tmLast = null;
+  tmSetRunning(false);
+  tmShowStatus('');
+  tmChanged();
+  tm.text.focus();
+}
+
+/** The place written: the end, the cursor (the text after it seen by the models that can fill a gap), or the selection, replaced. */
 async function tmStart() {
   if (tmRun) return;
   const [provider, model] = tm.model.value.split('\n');
   if (!provider || !model) return tmShowStatus('Aucun modèle local : ajoutez-en un dans les réglages.', true);
-  const at = tm.text.selectionEnd;
-  const prompt = tm.text.value.slice(0, at);
+  const value = tm.text.value;
+  const where = isTmWhere(tm.where.value) ? tm.where.value : 'cursor';
+  const { selectionStart: from, selectionEnd: to } = tm.text;
+  if (where === 'selection' && from === to) return tmShowStatus('Sélectionnez d’abord le passage que le modèle doit remplacer.', true);
+  const start = where === 'end' ? value.length : where === 'selection' ? from : to;
+  const end = where === 'selection' ? to : start;
+  const prompt = value.slice(Math.max(0, start - 32_000), start); // (the context is the model's: the end of what comes before)
   if (!prompt.trim()) return tmShowStatus('Écrivez d’abord le début du texte.', true);
+  const suffix = where === 'end' ? '' : value.slice(end, end + 8_000);
+  const replaced = value.slice(start, end);
+  // (a passage replaced, for a model that cannot see the text after it: no further than the passage went)
+  const stop = where === 'selection' ? [replaced.includes('\n') ? '\n\n' : '\n'] : [];
   tmLast = null;
-  tmRun = { id: -1, start: at, end: at };
+  if (replaced) tm.text.setRangeText('', start, end, 'start');
+  tmRun = { id: -1, start, end: start, replaced };
   tmSetRunning(true);
   tmShowStatus('Écriture…');
   try {
-    const id = await window.api.startCompletion(prompt, provider, model, Number(tm.length.value) || 256);
+    const id = await window.api.startCompletion(prompt, provider, model, Number(tm.length.value) || 256, suffix, stop);
     if (tmRun && tmRun.id === -1) tmRun.id = id;
     if (tmRun?.stopping) void window.api.stopCompletion(id);
   } catch (e) {
+    if (replaced) tm.text.setRangeText(replaced, start, start, 'select');
     tmRun = null;
     tmSetRunning(false);
     tmShowStatus(errorText(e), true);
@@ -619,25 +726,26 @@ window.api.onCompletion((e) => {
   if (!run) return;
   if (run.id === -1) run.id = e.id; // (an event before the id came back)
   if (e.id !== run.id) return;
-  if (e.type === 'status') return tmShowStatus(e.text);
+  if (e.type === 'status') return tmShowStatus(e.text || 'Écriture…');
   if (e.type === 'text') {
     const atBottom = tm.text.scrollTop + tm.text.clientHeight >= tm.text.scrollHeight - 40;
     tm.text.setRangeText(e.text, run.end, run.end, 'end');
     run.end += e.text.length;
-    if (atBottom) tm.text.scrollTop = tm.text.scrollHeight;
-    if (tm.status.textContent !== 'Écriture…') tmShowStatus('Écriture…');
+    if (atBottom && run.end >= tm.text.value.length - 1) tm.text.scrollTop = tm.text.scrollHeight;
+    tmShowFile();
     return;
   }
   tmRun = null;
   const written = tm.text.value.slice(run.start, run.end);
-  tmLast = written ? { start: run.start, text: written } : null;
+  if (!written && run.replaced) tm.text.setRangeText(run.replaced, run.start, run.start, 'select'); // (nothing in its place: the passage back)
+  tmLast = written ? { start: run.start, text: written, replaced: run.replaced } : null;
   tmSetRunning(false);
-  tmStore('textMode', tm.text.value);
+  tmChanged();
   tm.text.focus();
   if (e.reason === 'error') tmShowStatus(e.error ?? 'Le modèle n’a pas répondu.', true);
   else if (e.reason === 'stopped') tmShowStatus('Arrêté.');
-  else if (!written) tmShowStatus('Le modèle n’a rien ajouté.');
-  else tmShowStatus(e.reason === 'length' ? '' : 'Le modèle a terminé son texte.');
+  else if (!written) tmShowStatus('Le modèle n’a rien écrit.');
+  else if (!tm.status.textContent?.startsWith('Ce modèle')) tmShowStatus(e.reason === 'length' ? '' : 'Le modèle s’est arrêté de lui-même.');
 });
 
 function setTextMode(on: boolean) {
@@ -646,24 +754,35 @@ function setTextMode(on: boolean) {
   document.body.classList.toggle('text-mode', on);
   $('textMode').classList.toggle('hidden', !on);
   $('textModeBtn').setAttribute('aria-pressed', String(on));
-  if (!on) return;
+  if (!on) {
+    // (the files panel goes back to the file viewed)
+    document.querySelectorAll<HTMLElement>('.tree .node').forEach((n) => n.classList.toggle('active', !$('viewer').classList.contains('hidden') && n.dataset.path === openPath));
+    return;
+  }
+  if (!$('filesBar').classList.contains('front')) swapDeck(); // (the files: what the text mode works on)
   tmFillModels();
   void window.api.providerModels().then((groups) => { modelGroups = groups; if (inTextMode() && !tmRun) tmFillModels(); }).catch(() => {}); // (servers come and go)
-  if (!tm.text.value) tm.text.value = tmLoad('textMode') ?? '';
+  if (!tmDoc && !tm.text.value) tm.text.value = tmLoad('textMode') ?? '';
+  tmShowFile();
   tm.text.focus();
   if (!tmRun) tm.text.setSelectionRange(tm.text.value.length, tm.text.value.length);
   tm.text.scrollTop = tm.text.scrollHeight;
 }
 
-$<HTMLButtonElement>('textModeBtn').dataset.tip = 'Mode texte : un modèle local écrit la suite de votre texte';
+$<HTMLButtonElement>('textModeBtn').dataset.tip = 'Mode texte : un modèle local écrit dans vos fichiers';
 $<HTMLButtonElement>('textModeBtn').onclick = () => setTextMode(!inTextMode());
-tm.go.dataset.tip = 'Écrire la suite après le curseur (⌘↵)';
+tm.text.placeholder = 'Commencez un texte, ou ouvrez un fichier du panneau : un modèle local écrit la suite (⌘↵).';
+tm.go.dataset.tip = 'Écrire à l’endroit choisi (⌘↵)';
 tm.go.onclick = () => (tmRun ? tmStop() : void tmStart());
+tm.save.onclick = () => void tmSave();
+tm.fresh.onclick = tmNew;
+tm.fresh.dataset.tip = 'Un nouveau brouillon';
+tm.undo.dataset.tip = 'Retirer ce que le modèle vient d’écrire';
 tm.undo.onclick = () => {
   const last = tmLast;
   if (last && tm.text.value.slice(last.start, last.start + last.text.length) === last.text) {
-    tm.text.setRangeText('', last.start, last.start + last.text.length, 'end');
-    tmStore('textMode', tm.text.value);
+    tm.text.setRangeText(last.replaced, last.start, last.start + last.text.length, last.replaced ? 'select' : 'end');
+    tmChanged();
   }
   tmLast = null;
   tm.undo.classList.add('hidden');
@@ -674,17 +793,40 @@ tm.model.onchange = () => tmStore('textModel', tm.model.value);
 tm.length.value = tmLoad('textLength') ?? '256';
 if (!tm.length.value) tm.length.value = '256';
 tm.length.onchange = () => tmStore('textLength', tm.length.value);
-let tmSave = 0;
+tm.where.value = tmLoad('textWhere') ?? 'end';
+if (!tm.where.value) tm.where.value = 'end';
+tm.where.onchange = () => {
+  tmWhereBefore = null;
+  tmStore('textWhere', tm.where.value);
+};
+/** A selection made: the model writes in its place (the place chosen before comes back once it is gone). */
+function tmFollowSelection() {
+  if (tmRun) return;
+  const selected = tm.text.selectionStart !== tm.text.selectionEnd;
+  if (selected && tm.where.value !== 'selection' && isTmWhere(tm.where.value)) {
+    tmWhereBefore = tm.where.value;
+    tm.where.value = 'selection';
+  } else if (!selected && tmWhereBefore) {
+    tm.where.value = tmWhereBefore;
+    tmWhereBefore = null;
+  }
+}
+for (const type of ['mouseup', 'keyup', 'select']) tm.text.addEventListener(type, tmFollowSelection);
+let tmDraftTimer = 0;
 tm.text.addEventListener('input', () => {
   tmLast = null;
   tm.undo.classList.add('hidden');
-  clearTimeout(tmSave);
-  tmSave = window.setTimeout(() => tmStore('textMode', tm.text.value), 400);
+  tmShowFile();
+  clearTimeout(tmDraftTimer);
+  if (!tmDoc) tmDraftTimer = window.setTimeout(() => tmStore('textMode', tm.text.value), 400);
 });
 tm.text.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
     e.preventDefault();
     if (!tmRun) void tmStart();
+  } else if ((MAC ? e.metaKey : e.ctrlKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    void tmSave();
   } else if (e.key === 'Escape' && tmRun) {
     e.preventDefault();
     tmStop();
@@ -5959,6 +6101,7 @@ function closeViewer() {
 
 /** Opens a file in the viewer: in place of the one shown, or in a tab of its own beside it. */
 async function openFile(rel: string, { keepScroll = false, over, tab = false, edit = false, lines: marked }: { keepScroll?: boolean; over?: Pane; tab?: boolean; edit?: boolean; lines?: Lines } = {}) {
+  if (inTextMode() && !keepScroll) return void tmOpen(rel); // (the text mode works on the files: opened there)
   if (!leaveEditor(rel)) return;
   const body = $('viewerBody');
   const shown = $('viewer').classList.contains('hidden') ? null : openPath;
