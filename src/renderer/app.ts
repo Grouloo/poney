@@ -536,8 +536,160 @@ async function refreshModels() {
   refreshConversations(); // (the cards show their provider's icon)
   if ($<HTMLDialogElement>('settingsDialog').open) renderProviders();
   for (const p of shownPanes()) if (!p.root.querySelector('#modelMenu')?.classList.contains('hidden')) inPane(p, openModelMenu);
+  if (inTextMode() && !tmRun) tmFillModels();
 }
 window.api.onModelsChanged(refreshModels);
+
+// ---------- The text mode: a local model continues the text written (no conversation, no tools) ----------
+const tm = {
+  text: $<HTMLTextAreaElement>('tmText'),
+  model: $<HTMLSelectElement>('tmModel'),
+  length: $<HTMLSelectElement>('tmLength'),
+  status: $('tmStatus'),
+  go: $<HTMLButtonElement>('tmGo'),
+  undo: $<HTMLButtonElement>('tmUndo'),
+};
+/** The completion going on (id -1 until the main process names it) and where its text goes. */
+let tmRun: { id: number; start: number; end: number; stopping?: boolean } | null = null;
+/** The last suite written, while it is still there as written ("Retirer la suite"). */
+let tmLast: { start: number; text: string } | null = null;
+const tmStore = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch {} };
+const tmLoad = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
+const inTextMode = () => document.body.classList.contains('text-mode');
+
+function tmFillModels() {
+  const saved = tm.model.value || tmLoad('textModel') || '';
+  tm.model.innerHTML = '';
+  for (const g of modelGroups) {
+    if (!g.models.length || g.provider.type === 'claude' || g.provider.type === 'antigravity') continue;
+    const group = document.createElement('optgroup');
+    group.label = g.name ?? g.provider.id;
+    for (const m of g.models) group.append(new Option(m.name ?? m.id, `${g.provider.id}\n${m.id}`));
+    tm.model.append(group);
+  }
+  if (!tm.model.options.length) tm.model.append(new Option('Aucun modèle local', ''));
+  if ([...tm.model.options].some((o) => o.value === saved)) tm.model.value = saved;
+}
+
+function tmShowStatus(text: string, error = false) {
+  tm.status.textContent = text;
+  tm.status.classList.toggle('error', error);
+  tm.status.title = text;
+}
+
+function tmSetRunning(running: boolean) {
+  tm.text.readOnly = running;
+  tm.go.textContent = running ? 'Arrêter' : 'Continuer';
+  tm.go.classList.toggle('stop', running);
+  tm.model.disabled = running;
+  tm.length.disabled = running;
+  tm.undo.classList.toggle('hidden', running || !tmLast);
+}
+
+async function tmStart() {
+  if (tmRun) return;
+  const [provider, model] = tm.model.value.split('\n');
+  if (!provider || !model) return tmShowStatus('Aucun modèle local : ajoutez-en un dans les réglages.', true);
+  const at = tm.text.selectionEnd;
+  const prompt = tm.text.value.slice(0, at);
+  if (!prompt.trim()) return tmShowStatus('Écrivez d’abord le début du texte.', true);
+  tmLast = null;
+  tmRun = { id: -1, start: at, end: at };
+  tmSetRunning(true);
+  tmShowStatus('Écriture…');
+  try {
+    const id = await window.api.startCompletion(prompt, provider, model, Number(tm.length.value) || 256);
+    if (tmRun && tmRun.id === -1) tmRun.id = id;
+    if (tmRun?.stopping) void window.api.stopCompletion(id);
+  } catch (e) {
+    tmRun = null;
+    tmSetRunning(false);
+    tmShowStatus(errorText(e), true);
+  }
+}
+
+function tmStop() {
+  if (!tmRun) return;
+  tmRun.stopping = true;
+  if (tmRun.id !== -1) void window.api.stopCompletion(tmRun.id);
+}
+
+window.api.onCompletion((e) => {
+  const run = tmRun;
+  if (!run) return;
+  if (run.id === -1) run.id = e.id; // (an event before the id came back)
+  if (e.id !== run.id) return;
+  if (e.type === 'status') return tmShowStatus(e.text);
+  if (e.type === 'text') {
+    const atBottom = tm.text.scrollTop + tm.text.clientHeight >= tm.text.scrollHeight - 40;
+    tm.text.setRangeText(e.text, run.end, run.end, 'end');
+    run.end += e.text.length;
+    if (atBottom) tm.text.scrollTop = tm.text.scrollHeight;
+    if (tm.status.textContent !== 'Écriture…') tmShowStatus('Écriture…');
+    return;
+  }
+  tmRun = null;
+  const written = tm.text.value.slice(run.start, run.end);
+  tmLast = written ? { start: run.start, text: written } : null;
+  tmSetRunning(false);
+  tmStore('textMode', tm.text.value);
+  tm.text.focus();
+  if (e.reason === 'error') tmShowStatus(e.error ?? 'Le modèle n’a pas répondu.', true);
+  else if (e.reason === 'stopped') tmShowStatus('Arrêté.');
+  else if (!written) tmShowStatus('Le modèle n’a rien ajouté.');
+  else tmShowStatus(e.reason === 'length' ? '' : 'Le modèle a terminé son texte.');
+});
+
+function setTextMode(on: boolean) {
+  if (on === inTextMode()) return;
+  if (!on) tmStop();
+  document.body.classList.toggle('text-mode', on);
+  $('textMode').classList.toggle('hidden', !on);
+  $('textModeBtn').setAttribute('aria-pressed', String(on));
+  if (!on) return;
+  tmFillModels();
+  void window.api.providerModels().then((groups) => { modelGroups = groups; if (inTextMode() && !tmRun) tmFillModels(); }).catch(() => {}); // (servers come and go)
+  if (!tm.text.value) tm.text.value = tmLoad('textMode') ?? '';
+  tm.text.focus();
+  if (!tmRun) tm.text.setSelectionRange(tm.text.value.length, tm.text.value.length);
+  tm.text.scrollTop = tm.text.scrollHeight;
+}
+
+$<HTMLButtonElement>('textModeBtn').dataset.tip = 'Mode texte : un modèle local écrit la suite de votre texte';
+$<HTMLButtonElement>('textModeBtn').onclick = () => setTextMode(!inTextMode());
+tm.go.dataset.tip = 'Écrire la suite après le curseur (⌘↵)';
+tm.go.onclick = () => (tmRun ? tmStop() : void tmStart());
+tm.undo.onclick = () => {
+  const last = tmLast;
+  if (last && tm.text.value.slice(last.start, last.start + last.text.length) === last.text) {
+    tm.text.setRangeText('', last.start, last.start + last.text.length, 'end');
+    tmStore('textMode', tm.text.value);
+  }
+  tmLast = null;
+  tm.undo.classList.add('hidden');
+  tmShowStatus('');
+  tm.text.focus();
+};
+tm.model.onchange = () => tmStore('textModel', tm.model.value);
+tm.length.value = tmLoad('textLength') ?? '256';
+if (!tm.length.value) tm.length.value = '256';
+tm.length.onchange = () => tmStore('textLength', tm.length.value);
+let tmSave = 0;
+tm.text.addEventListener('input', () => {
+  tmLast = null;
+  tm.undo.classList.add('hidden');
+  clearTimeout(tmSave);
+  tmSave = window.setTimeout(() => tmStore('textMode', tm.text.value), 400);
+});
+tm.text.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+    e.preventDefault();
+    if (!tmRun) void tmStart();
+  } else if (e.key === 'Escape' && tmRun) {
+    e.preventDefault();
+    tmStop();
+  }
+});
 
 /** The input follows the model: its name, and what can be set for it. */
 function renderChoice() {
@@ -4517,6 +4669,7 @@ async function restorePanel(key: string | null) {
 }
 
 async function openConversation(id: string) {
+  setTextMode(false); // (a conversation chosen: back to it)
   const there = shownPanes().find((p) => sessionOf(p) === id);
   if (there) return void focusPane(there); // (already shown)
   if (!leavePanel()) return false;

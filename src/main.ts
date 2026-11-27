@@ -9,7 +9,7 @@ import { loadSkills, skillDirs } from './agent/skills.ts';
 import { askStarted, draftTip } from './agent/ask.ts';
 import { AntigravityAgent, agyModels, agyUsage, agyUsageGroups, findAgy, type AgyUsage } from './agent/antigravity.ts';
 import { ClaudeAgent, findClaude, claudeAuth, claudeEnv, machineClaudeDir, claudeLogin, claudeModels, claudeUsage, linkUserSettings } from './agent/claude.ts';
-import { listModels, lmStudioModels, setInferenceService } from './agent/llm.ts';
+import { listModels, lmStudioModels, setInferenceService, streamChat } from './agent/llm.ts';
 import { ModelEngine } from './engine/engine.ts';
 import { ENGINE_BUILD, engineSupported, installEngine, installedEngine } from './engine/install.ts';
 import { scanModels, sameModelFile } from './engine/models.ts';
@@ -24,7 +24,7 @@ import { credentialEnv, gitClone, type RemoteToken, gitFileStates, gitBranches, 
 import { migrateLegacy, rebuildHistory, rebuildForAction, recapOf } from './agent/rebuild.ts';
 import { checkTor, torStatus, newCircuits, findTorProxy, requireTor, proxyEnv } from './agent/tor.ts';
 import { errorMessage, isBoolean, isNumber, isRecord, isString, isStringArray, list, parseJson, rec, str } from './unknown.ts';
-import type { AntigravityStatus, AppAlert, Args, Channel, ClaudeAccount, ClaudeUsage, Reply, SessionView } from './ipc.ts';
+import type { AntigravityStatus, AppAlert, Args, Channel, ClaudeAccount, ClaudeUsage, CompletionPiece, Reply, SessionView } from './ipc.ts';
 import type { AgentEvent, ApprovalAnswer, ApprovalRequest, AskDraft, Choice, ConversationFile, ConversationPair, ProjectIcon, Provider, PublicSettings, Settings, ToolArgs, Viewing } from './types.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -729,6 +729,40 @@ handle('providers:remove', [isString], async (id) => {
   claudeInfo.delete(id);
   return changeProviders(removeProvider(settings.providers, id));
 });
+// ---------- the text mode: a local model continues a text ----------
+const completions = new Map<number, AbortController>();
+let lastCompletion = 0;
+handle('completion:start', [isString, isString, isString, isNumber], (prompt, providerId, model, maxTokens) => {
+  const provider = settings.providers.find((p) => p.id === providerId);
+  const why = unavailable(provider);
+  if (why || !provider) throw new Error(why ?? 'Fournisseur introuvable.');
+  if (provider.type === 'claude' || provider.type === 'antigravity') throw new Error('Le mode texte n’utilise que les modèles locaux.');
+  const id = ++lastCompletion;
+  const stop = new AbortController();
+  completions.set(id, stop);
+  const config = modelConfig(settings.config, provider, model, settings.modelContexts);
+  const emit = (event: CompletionPiece) => send('completion:event', { id, ...event });
+  void (async () => {
+    let reason = 'stop';
+    try {
+      for await (const chunk of streamChat({
+        provider: config.provider, baseUrl: config.baseUrl, apiKey: config.apiKey, model: config.model, numCtx: config.numCtx,
+        temperature: config.temperature, maxTokens: Math.max(1, Math.min(4096, Math.round(maxTokens))), prompt, completion: true, signal: stop.signal,
+      })) {
+        if (chunk.type === 'text') emit({ type: 'text', text: chunk.text });
+        else if (chunk.type === 'status') emit({ type: 'status', text: chunk.text });
+        else if (chunk.type === 'done') reason = chunk.reason;
+      }
+      emit({ type: 'end', reason });
+    } catch (e) {
+      emit(stop.signal.aborted ? { type: 'end', reason: 'stopped' } : { type: 'end', reason: 'error', error: errorMessage(e) });
+    } finally {
+      completions.delete(id);
+    }
+  })();
+  return id;
+});
+handle('completion:stop', [isNumber], (id) => { completions.get(id)?.abort(); });
 handle('engine:status', [], async () => ({
   supported: engineSupported(),
   installed: Boolean(await installedEngine(engineDir())),

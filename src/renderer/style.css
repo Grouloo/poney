@@ -1561,3 +1561,23 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent); 
 .peek-code code { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
 .peek-none, .peek-more { padding: 8px 12px; color: var(--muted); font: 12.5px/1.4 var(--ui); }
 .peek-more { padding-top: 0; }
+
+/* ---------- the text mode: a local model continues the text written ---------- */
+body.text-mode .layout, body.text-mode #convHead, body.text-mode #splitHeads, body.text-mode #convSettingsBtn { display: none; }
+body.text-mode .text-mode-btn { color: var(--accent); }
+.text-mode { flex: 1; display: flex; justify-content: center; min-height: 0; padding: 2px 12px 12px; }
+.tm-page {
+  flex: 1; max-width: 860px; display: flex; flex-direction: column; min-height: 0;
+  border: 1px solid var(--glass-edge); border-radius: 16px; box-shadow: var(--float);
+  background: color-mix(in srgb, var(--sheet-solid) 72%, transparent); backdrop-filter: blur(24px) saturate(150%); overflow: hidden;
+}
+.tm-text {
+  flex: 1; min-height: 0; resize: none; border: none; outline: none; background: transparent; color: var(--text);
+  padding: 28px 36px; font: 16.5px/1.7 var(--chat); -webkit-text-stroke: var(--chat-stroke) currentColor;
+}
+.tm-text[readonly] { caret-color: transparent; }
+.tm-bar { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--border); }
+.tm-status { flex: 1; min-width: 0; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tm-status.error { color: var(--err); }
+#tmModel { max-width: 280px; }
+body.text-mode .bar-side.right { grid-column: 3; }

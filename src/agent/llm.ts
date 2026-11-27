@@ -104,6 +104,10 @@ let service: InferenceService | null = null;
 export const setInferenceService = (s: InferenceService | null) => { service = s; };
 
 async function* dispatch(opts: ChatOptions): AsyncGenerator<ModelChunk, void> {
+  if (opts.completion) {
+    yield* streamCompletion(opts.provider === 'poney' ? { ...opts, baseUrl: opts.lease?.baseUrl, apiKey: opts.lease?.apiKey } : opts);
+    return;
+  }
   if (opts.provider === 'poney') {
     const { lease } = opts;
     if (!lease) throw new Error("No lease from Poney's engine.");
@@ -273,6 +277,61 @@ async function* streamRaw({ baseUrl, apiKey, model, prompt = '', temperature, ma
     if (choice.finish_reason) finish = str(choice.finish_reason);
   }
   yield* split('', true);
+  yield { type: 'done', reason: finish === 'length' ? 'length' : 'stop' };
+}
+
+// ---------- plain completion (the text mode) ----------
+/**
+ * The text of `prompt` continued as it is: no chat template, nothing held back or split.
+ * Ollama's /api/generate in raw mode; the others (Poney's llama-server, LM Studio,
+ * any OpenAI-compatible server) /v1/completions.
+ */
+async function* streamCompletion({ provider, baseUrl, apiKey, model, prompt = '', numCtx, temperature, maxTokens, signal }: ChatOptions): AsyncGenerator<ModelChunk> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  if (provider === 'ollama') {
+    const res = await fetch(`${trimSlash(baseUrl)}/api/generate`, {
+      method: 'POST',
+      headers,
+      signal,
+      body: JSON.stringify({ model, prompt, raw: true, stream: true, options: { ...(numCtx ? { num_ctx: numCtx } : {}), ...(maxTokens ? { num_predict: maxTokens } : {}), ...sampling(temperature) } }),
+    });
+    await checkResponse(res);
+    for await (const line of readLines(res.body)) {
+      let data: Record<string, unknown>;
+      try { data = rec(parseJson(line)); } catch { continue; }
+      if (data.error) throw new Error(str(data.error));
+      const text = str(data.response);
+      if (text) yield { type: 'text', text };
+      if (data.done) {
+        yield { type: 'usage', promptTokens: num(data.prompt_eval_count), outputTokens: num(data.eval_count) };
+        yield { type: 'done', reason: data.done_reason === 'length' ? 'length' : 'stop' };
+        return;
+      }
+    }
+    return;
+  }
+  const res = await fetch(`${openaiBase(baseUrl)}/completions`, {
+    method: 'POST',
+    headers,
+    signal,
+    body: JSON.stringify({ model, prompt, stream: true, stream_options: { include_usage: true }, ...sampling(temperature), max_tokens: maxTokens, ...(provider === 'poney' ? { cache_prompt: true } : {}) }),
+  });
+  await checkResponse(res);
+  let finish: string | null = null;
+  for await (const line of readLines(res.body)) {
+    if (!line.startsWith('data:')) continue;
+    const payload = line.slice(5).trim();
+    if (payload === '[DONE]') break;
+    let data: Record<string, unknown>;
+    try { data = rec(parseJson(payload)); } catch { continue; }
+    const usage = rec(data.usage);
+    if (usage.completion_tokens) yield { type: 'usage', promptTokens: num(usage.prompt_tokens), outputTokens: num(usage.completion_tokens), ...timingsOf(data) };
+    const choice = rec(list(data.choices)[0]);
+    const text = str(choice.text);
+    if (text) yield { type: 'text', text };
+    if (choice.finish_reason) finish = str(choice.finish_reason);
+  }
   yield { type: 'done', reason: finish === 'length' ? 'length' : 'stop' };
 }
 

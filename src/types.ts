@@ -508,6 +508,8 @@ export interface ChatOptions {
   lease?: Lease | null;
   extra?: Record<string, unknown>;
   prompt?: string;
+  /** A plain completion of `prompt`: the text goes on as it is, no chat template, no reasoning split. */
+  completion?: boolean;
 }
 
 export type StreamChat = (opts: ChatOptions) => AsyncIterable<ModelChunk>;

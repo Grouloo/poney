@@ -1,4 +1,4 @@
-import type { AppAlert, Args, Channel, ContextMenuParams, Reply, SessionApproval, SessionEvent } from './ipc.ts' with { 'resolution-mode': 'import' };
+import type { AppAlert, Args, Channel, CompletionEvent, ContextMenuParams, Reply, SessionApproval, SessionEvent } from './ipc.ts' with { 'resolution-mode': 'import' };
 import type { QuestionAnswer } from './types.ts' with { 'resolution-mode': 'import' };
 
 const { contextBridge, ipcRenderer, webUtils } = require('electron') as typeof Electron;
@@ -82,6 +82,9 @@ const api = {
   onContextMenu: onValue<ContextMenuParams>('ui:contextMenu'),
   onSwipe: onValue<'left' | 'right'>('ui:swipe'),
   onAlert: onValue<AppAlert>('ui:alert'),
+  startCompletion: call('completion:start'),
+  stopCompletion: call('completion:stop'),
+  onCompletion: onValue<CompletionEvent>('completion:event'),
   onOpenConversation: onValue<string>('ui:openConversation'),
   edit: call('ui:edit'),
 

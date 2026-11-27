@@ -182,6 +182,15 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
   shows as text. Images the agent shows (`![…](path)`) appear in the answer, can be saved or dragged into the project.
 - **Time and speed** under the final answer: total time, tokens, tokens/s (server counts, or estimates marked "≈").
 
+### Text mode
+
+The button beside ☰ in the top bar opens a page for writing: a local model (Poney's engine, Ollama or an
+OpenAI-compatible server, never a Claude model) writes what follows the text before the cursor, as a plain completion
+(`/v1/completions`, or Ollama's `/api/generate` in raw mode): no chat template, no tools, no conversation. ⌘↵ or
+*Continuer* starts it, Esc or *Arrêter* stops it, *Retirer la suite* takes the last suite back out. The model, the
+length (*Courte*, *Moyenne*, *Longue*: 64, 256 or 1024 tokens) and the text are kept between launches. Opening a
+conversation leaves the mode.
+
 ### Settings
 
 - **Apparence**: theme (system, light, dark); the conversations' typeface (Seravek, or the system's, heavier);

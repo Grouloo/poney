@@ -13,6 +13,10 @@ import type { AgentEvent, ApprovalRequest, AskDraft, Choice, Config, Conversatio
 /** An event of the agent, with the conversation it comes from. */
 export type SessionEvent = AgentEvent & { session?: string };
 export type SessionApproval = ApprovalRequest & { session: string };
+/** A piece of a text-mode completion: its text, what it waits for (a model loading), or its end. */
+export type CompletionPiece = { type: 'text'; text: string } | { type: 'status'; text: string } | { type: 'end'; reason: string; error?: string };
+export type CompletionEvent = { id: number } & CompletionPiece;
+
 /** A conversation in the background finished, failed or asks for an approval. */
 export interface AppAlert {
   session: string;
@@ -158,6 +162,9 @@ export interface Channels {
   'engine:setContext': [[model: string, numCtx: number | null], PublicSettings];
   'engine:setOptions': [[patch: Partial<EngineSettings>], PublicSettings];
   'agent:send': [[text: string, turnId?: string, viewing?: Viewing | null], boolean];
+  /** The text mode: a local model continues `prompt` (its pieces come as CompletionEvent); the id of the run. */
+  'completion:start': [[prompt: string, provider: string, model: string, maxTokens: number], number];
+  'completion:stop': [[id: number], void];
   'agent:rewind': [[turnId: string], { events: AgentEvent[] }];
   'agent:resumeFrom': [[actId: number, edited?: ToolArgs], { events: AgentEvent[] }];
   'agent:stop': [[], void];
