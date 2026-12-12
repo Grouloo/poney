@@ -66,3 +66,21 @@ test('markdown: a link being written is held back until it is whole', () => {
   assert.equal(holdUnfinishedLink('```js\nconst a = b['), '```js\nconst a = b['); // (in code)
   assert.equal(holdUnfinishedLink('le code `a[0'), 'le code `a[0');
 });
+
+test('document: the front matter is a table of its fields, not a rule and a heading', async () => {
+  const { documentHtml } = await import('../src/renderer/document.ts');
+  const html = documentHtml('---\nname: "revue"\ndescription: Relit le code\ntags:\n  - a\n  - "b"\nnote: >\n  sur deux\n  lignes\n---\n# Titre\n');
+  assert.match(html, /^<table class="front-matter"><tbody><tr><th>name<\/th><td>revue<\/td><\/tr><tr><th>description<\/th><td>Relit le code<\/td><\/tr>/);
+  assert.match(html, /<th>tags<\/th><td><ul><li>a<\/li><li>b<\/li><\/ul><\/td>/);
+  assert.match(html, /<th>note<\/th><td>sur deux lignes<\/td>/);
+  assert.match(html, /<h1>Titre<\/h1>/);
+  assert.doesNotMatch(html, /<hr>|<h2>/);
+});
+
+test('document: front matter that is not a plain map is shown as it is; a rule later is still a rule', async () => {
+  const { documentHtml } = await import('../src/renderer/document.ts');
+  assert.match(documentHtml('---\n- un\n- deux\n---\ntexte'), /^<pre class="front-matter"><code>- un\n- deux<\/code><\/pre><p>texte<\/p>/);
+  const plain = documentHtml('# T\n\n---\n\nfin');
+  assert.match(plain, /<hr>/);
+  assert.doesNotMatch(plain, /front-matter/);
+});

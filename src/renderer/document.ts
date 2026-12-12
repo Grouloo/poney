@@ -1,6 +1,52 @@
 // Formatted view of Markdown documents in the file viewer (same engine as the
 // answers, raw HTML kept). The HTML is sanitized by the caller (DOMPurify, which
 // needs a DOM).
-import { renderMarkdown } from './markdown.ts';
+import { esc, renderMarkdown } from './markdown.ts';
 
-export const documentHtml = (src: string) => renderMarkdown(src, { forAnswer: false });
+// YAML front matter: "---" on the first line, closed by "---" or "..." on a line of its own.
+const FRONT_MATTER = /^﻿?---[ \t]*\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/;
+
+/** One field per top-level key; what is indented under it (a list, a map, a block) goes with it. */
+function frontFields(yaml: string): [string, string][] | null {
+  const fields: [string, string][] = [];
+  for (const line of yaml.split(/\r?\n/)) {
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    const key = line.match(/^([^\s#:][^:]*?):(?:\s+(.*))?$/);
+    if (key) fields.push([key[1].replace(/^(["'])(.*)\1$/, '$2'), key[2] ?? '']);
+    else if (/^\s/.test(line) && fields.length) {
+      const last = fields[fields.length - 1];
+      last[1] += `\n${line}`; // (after an empty value too: the value then starts on its own line)
+    } else return null; // (not a simple map: shown as it is)
+  }
+  return fields;
+}
+
+/** A value: a quoted string loses its quotes, a block keeps its lines, as written. */
+function fieldValue(value: string): string {
+  const v = value.replace(/^(["'])([\s\S]*)\1$/, '$2');
+  if (!v.includes('\n')) return esc(v);
+  const lines = v.split('\n');
+  const first = lines[0].trim();
+  const rest = lines.slice(1); // (the first line: what follows the key)
+  const indent = Math.min(...rest.filter((l) => l.trim()).map((l) => l.match(/^\s*/)![0].length));
+  const body = rest.map((l) => l.slice(indent)).join('\n');
+  const items = body.split('\n').every((l) => /^- /.test(l)) ? body.split('\n').map((l) => l.slice(2)) : null;
+  if (items && !first) return `<ul>${items.map((i) => `<li>${esc(i.replace(/^(["'])(.*)\1$/, '$2'))}</li>`).join('')}</ul>`;
+  if (/^>[+-]?$/.test(first)) return esc(body.replace(/\n(?!\n)/g, ' ')); // (folded: one paragraph)
+  if (/^\|[+-]?$/.test(first)) return `<pre>${esc(body)}</pre>`; // (literal: its lines)
+  return `<pre>${esc(first ? `${first}\n${body}` : body)}</pre>`; // (a map, or anything else: as written)
+}
+
+/** The front matter as a table of its fields (as GitHub shows it), or its text when it is not a plain map. */
+function frontMatterHtml(yaml: string): string {
+  const fields = frontFields(yaml);
+  if (!fields?.length) return yaml.trim() ? `<pre class="front-matter"><code>${esc(yaml)}</code></pre>` : '';
+  const rows = fields.map(([k, v]) => `<tr><th>${esc(k)}</th><td>${fieldValue(v)}</td></tr>`).join('');
+  return `<table class="front-matter"><tbody>${rows}</tbody></table>\n`;
+}
+
+export function documentHtml(src: string): string {
+  const front = src.match(FRONT_MATTER);
+  if (!front) return renderMarkdown(src, { forAnswer: false });
+  return frontMatterHtml(front[1]) + renderMarkdown(src.slice(front[0].length), { forAnswer: false });
+}

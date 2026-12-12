@@ -1161,6 +1161,11 @@ fieldset label.check input { width: auto; }
 
 /* ---------- formatted Markdown documents (viewer) ---------- */
 .md-doc { max-width: 780px; margin: 0 auto; padding: 18px 26px 40px; line-height: 1.6; font-size: 15px; }
+.md-doc .front-matter { margin: 0 0 20px; font-size: 13.5px; }
+.md-doc table.front-matter th { text-align: left; vertical-align: top; white-space: nowrap; color: var(--muted); font-weight: 600; }
+.md-doc table.front-matter td { vertical-align: top; }
+.md-doc table.front-matter ul { margin: 0; padding-left: 18px; }
+.md-doc table.front-matter pre { margin: 0; padding: 0; background: none; font-size: 12.5px; white-space: pre-wrap; }
 .md-doc h1, .md-doc h2 { border-bottom: 1px solid var(--border); padding-bottom: 6px; }
 .md-doc h1 { font-size: 1.8em; margin: 0.4em 0 0.6em; }
 .md-doc h2 { font-size: 1.4em; margin: 1.4em 0 0.6em; }
