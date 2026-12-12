@@ -22,6 +22,7 @@ import { IGNORED_DIRS, resolveInside } from './agent/tools.ts';
 import { projectFiles } from './agent/codesearch.ts';
 import { credentialEnv, gitClone, type RemoteToken, gitFileStates, gitBranches, gitSwitch, gitCreateBranch, createGithubRepo, findGh, GITHUB_TOKEN_PAGE, gitChangeRemote, githubAccount, gitStatus, gitConnect, gitDiff, gitFetch, gitRemote, gitRemoveRemote, gitSync, readyGh } from './git.ts';
 import { migrateLegacy, rebuildHistory, rebuildForAction, recapOf } from './agent/rebuild.ts';
+import { ScriptRunner, readScripts } from './scripts.ts';
 import { checkTor, torStatus, newCircuits, findTorProxy, requireTor, proxyEnv } from './agent/tor.ts';
 import { errorMessage, isBoolean, isNumber, isRecord, isString, isStringArray, list, parseJson, rec, str } from './unknown.ts';
 import type { AntigravityStatus, AppAlert, Args, Channel, ClaudeAccount, ClaudeUsage, CompletionPiece, Reply, SessionView } from './ipc.ts';
@@ -234,7 +235,7 @@ class Session {
         else alertUser(this, 'approval', `Autorisation demandée${req.agentTitle ? ` (${req.agentTitle})` : ''} : ${req.command ?? req.tool}`);
       });
       const onEvent = (ev: AgentEvent) => this.onEvent(ev);
-      if (harness === 'antigravity') this.agent = new AntigravityAgent({ cwd: this.cwd, executable: findAgy(), skillsDir: userSkills(), attachDir: scratchOf(this.key) }).on('event', onEvent);
+      if (harness === 'antigravity') this.agent = new AntigravityAgent({ cwd: this.cwd, executable: findAgy(), skillsDir: userSkills(), attachDir: scratchOf(this.key), approve }).on('event', onEvent);
       else if (harness === 'claude') this.agent = new ClaudeAgent({ cwd: this.cwd, executable: findClaude(), configDir: claudeDirOf(claudeAccountOf(this.choice)), approve, skillsDir: userSkills(), attachDir: scratchOf(this.key) }).on('event', onEvent);
       else {
         this.agent = new Agent({
@@ -1500,6 +1501,18 @@ const gitEnv = async () => ({
   ...settings.config.torEnabled && settings.config.torShell ? proxyEnv(await requireTor(settings.config.torProxy)) : {},
   ...credentialEnv(savedTokens()),
 });
+// The scripts of the project shown (package.json), and the processes they started, in any project.
+const scripts = new ScriptRunner();
+scripts.on('changed', () => send('scripts:changed'));
+scripts.on('output', (id, text) => send('scripts:output', { id, text }));
+handle('scripts:list', [], () => readScripts(viewCwd()));
+handle('scripts:run', [isString], (name) => scripts.run(viewCwd(), name));
+handle('scripts:processes', [], () => scripts.list());
+handle('scripts:log', [isNumber], (id) => scripts.log(id));
+handle('scripts:stop', [isNumber], (id) => scripts.stop(id));
+handle('scripts:dismiss', [isNumber], (id) => scripts.dismiss(id));
+// (a server's address, as its output gave it: on this machine only)
+handle('scripts:openUrl', [isString], (url) => { if (/^https?:\/\/(localhost|127\.0\.0\.1|\[::1?\]|[\w.-]+\.local)(:\d+)?(\/|$)/i.test(url)) void shell.openExternal(url); });
 handle('git:status', [], () => gitStatus(viewCwd()));
 handle('git:fileStates', [], () => gitFileStates(viewCwd()));
 handle('git:diff', [isString, optional(isObject)], (file, opts) => gitDiff(viewCwd(), file, opts));
@@ -1728,7 +1741,7 @@ app.whenReady().then(() => {
   createWindow();
   app.on('activate', () => BrowserWindow.getAllWindows().length === 0 && createWindow());
 });
-app.on('before-quit', () => saveAll());
+app.on('before-quit', () => { saveAll(); scripts.stopAll(); }); // (the servers started from the app go with it)
 // The models are stopped and their caches saved before the app goes.
 let engineStopped = false;
 app.on('will-quit', (e) => {
@@ -1744,6 +1757,7 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
   process.on(sig, () => {
     saveAll();
     engine?.kill();
+    scripts.stopAll();
     app.exit(0);
   });
 }

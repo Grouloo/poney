@@ -141,6 +141,11 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
   shown, through Tor when commands are.
 - **Remote tokens** (Réglages › Dépôts distants), one per address, encrypted by the system, given to Git through a
   credential helper. **Add from a remote repository** clones into a new project.
+- **Scripts**, the third section of the files card (⇧⌘X): the scripts of the project's `package.json`, run with its
+  package manager (found by its lockfile). Each is a task (it ends by itself) or a server (`dev`, `serve`, `start`,
+  `watch`… : it runs until stopped). The lower half lists the processes started, from any project: state, exit code,
+  the server's address (opens in the browser), their output on a click, and a button to stop them (the whole process
+  group: SIGTERM, then SIGKILL). They are stopped when Poney quits (`src/scripts.ts`).
 
 ### The input
 
@@ -171,7 +176,9 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
 ![A command waiting for approval; the sidebar sorts the conversations by state](docs/screenshots/approval.png)
 
 - **Questions** (`<ask>`): the model can ask a few questions, each with proposed answers and room for your own words;
-  the conversation waits under *Action demandée* like an approval.
+  the conversation waits under *Action demandée* like an approval. Claude's own question tool (`AskUserQuestion`)
+  shows the same questionnaire; agy cannot ask headless, so it is told the `<ask>` format, and is run again with the
+  answers in the same turn.
 - **Plans and sub-agents**: for a request with several steps, the model writes a plan and each task goes to a
   sub-agent, in order, `@parallel` tasks at the same time. A sub-agent's card stays compact; a click opens its whole
   work in a panel on the right.

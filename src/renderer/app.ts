@@ -22,7 +22,7 @@ import type { TorStatus } from '../agent/tor.ts';
 import type { GitFile, GitRepoStatus } from '../git.ts';
 import type { ViewedFile } from '../files.ts';
 import { errorMessage, isRecord, isStringArray, num, str } from '../unknown.ts';
-import type { AgentEvent, Choice, ContextStats, ConversationPair, Viewing, ConversationSummary, Effort, EngineName, EventOf, PlanTask, ProjectIcon, Provider, ProviderType, PublicSettings, AskDraft, Question, QuestionAnswer, ToolArgs, TriageItem, TurnStats } from '../types.ts';
+import type { AgentEvent, Choice, ContextStats, ConversationPair, Viewing, ConversationSummary, Effort, EngineName, EventOf, PlanTask, ProjectIcon, Provider, ProviderType, PublicSettings, AskDraft, Question, QuestionAnswer, ToolArgs, TriageItem, TurnStats, ProjectScript, ProjectScripts, ScriptProcess } from '../types.ts';
 
 declare global {
   interface Window {
@@ -3635,6 +3635,7 @@ const SHORTCUTS: Record<string, Shortcut> = {
   swapDeck: { keys: ['e'], shift: true },
   showFiles: { keys: ['f'], shift: true },
   showGit: { keys: ['g'], shift: true },
+  showScripts: { keys: ['x'], shift: true },
   toggleSidebar: { keys: ['s'], shift: true },
 };
 const shortcutText = ({ keys: [k], shift }: Shortcut) => MAC ? `${shift ? '⇧' : ''}⌘${k.toUpperCase()}` : `Ctrl+${shift ? 'Maj+' : ''}${k.toUpperCase()}`;
@@ -3655,6 +3656,7 @@ const projectActions: Record<string, (key: string) => unknown> = {
   swapDeck: () => swapOrShowDeck(),
   showFiles: () => showSection('files'),
   showGit: () => showSection('git'),
+  showScripts: () => showSection('scripts'),
   toggleSidebar: () => document.body.classList.toggle('no-sidebar'),
 };
 
@@ -4124,9 +4126,10 @@ const BRANCH_ICON = '<svg class="proj-icon dot-icon" viewBox="0 0 12 12" aria-hi
 const SECTIONS = [
   { key: 'files', label: 'Fichiers', shortcut: 'showFiles', icon: '<svg class="proj-icon dot-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M1 3a1 1 0 0 1 1-1h2.6l1.2 1.3H10a1 1 0 0 1 1 1V9a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1z"/></svg>' },
   { key: 'git', label: 'Git', shortcut: 'showGit', icon: '<svg class="proj-icon dot-icon" viewBox="0 0 12 12" aria-hidden="true"><path class="line" d="M6 .9 11.1 6 6 11.1.9 6z" stroke-linejoin="round"/><path class="line" d="M4.3 3.6 6 5.3v2.6M6 5.3l1.9 1.9"/><circle cx="6" cy="8.1" r="1"/><circle cx="8" cy="7.3" r="1"/></svg>' },
+  { key: 'scripts', label: 'Scripts', shortcut: 'showScripts', icon: '<svg class="proj-icon dot-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M3.2 1.6v8.8L10.4 6z" stroke-linejoin="round"/></svg>' },
 ];
 let filesSection = 'files';
-try { if (localStorage.getItem('filesSection') === 'git') filesSection = 'git'; } catch {}
+try { const kept = localStorage.getItem('filesSection'); if (kept === 'git' || kept === 'scripts') filesSection = kept; } catch {}
 const sectionLabel = () => SECTIONS.find((s) => s.key === filesSection)!.label;
 function renderDeck() {
   const [front, back] = filesInFront ? [$('filesBar'), $('sidebar')] : [$('sidebar'), $('filesBar')];
@@ -4794,7 +4797,8 @@ function showSession(view: SessionView) {
   for (const req of view.approvals || []) onApproval(req);
   // A questionnaire left unanswered when the app was closed: asked again, where it was left.
   const lastAsk = view.events.findLast((e): e is EventOf<'action_start'> => e.type === 'action_start' && !e.agentId);
-  if (!view.running && !view.approvals?.length && lastAsk?.tool === 'ask' && !view.events.some((e) => e.type === 'action_end' && e.id === lastAsk.id && !e.agentId)) {
+  // (Poney's harness only: Claude and Antigravity cannot be resumed from an action)
+  if (!view.running && !view.approvals?.length && lastAsk?.tool === 'ask' && !external(view.settings.active?.choice ?? undefined) && !view.events.some((e) => e.type === 'action_end' && e.id === lastAsk.id && !e.agentId)) {
     void resumeFromAction(lastAsk.id, { ask: false });
   }
   setInput(view.draft || '');
@@ -5495,6 +5499,7 @@ async function refreshTree() {
   listedDir = viewDir();
   renderFilesHead();
   refreshGit();
+  refreshScripts();
   if (!viewDir()) {
     $('fileTree').innerHTML = '';
     return;
@@ -5504,7 +5509,7 @@ async function refreshTree() {
   renderTabs();
   await renderDir('.', $('fileTree'));
 }
-$<HTMLButtonElement>('refreshFiles').onclick = () => filesSection === 'git' ? refreshGit({ force: true }) : refreshTree();
+$<HTMLButtonElement>('refreshFiles').onclick = () => filesSection === 'git' ? refreshGit({ force: true }) : filesSection === 'scripts' ? refreshScripts() : refreshTree();
 
 // ---------- the sections of the second card: the files and Git ----------
 function renderFilesHead() {
@@ -5600,6 +5605,7 @@ function renderSection() {
   $<HTMLButtonElement>('sectionPicker').querySelector<HTMLElement>('.picker-name')!.textContent = sectionLabel();
   $('filesPane').classList.toggle('hidden', filesSection !== 'files');
   $('gitPane').classList.toggle('hidden', filesSection !== 'git');
+  $('scriptsPane').classList.toggle('hidden', filesSection !== 'scripts');
   const dots = $('sectionDots');
   dots.innerHTML = '';
   for (const s of SECTIONS) {
@@ -5618,11 +5624,12 @@ function setSection(key: string, dir = Math.sign(SECTIONS.findIndex((s) => s.key
   try { localStorage.setItem('filesSection', key); } catch {}
   renderSection();
   renderFilesHead();
-  const pane = $(key === 'git' ? 'gitPane' : 'filesPane');
+  const pane = $(key === 'git' ? 'gitPane' : key === 'scripts' ? 'scriptsPane' : 'filesPane');
   pane.classList.remove('slide-next', 'slide-prev');
   void pane.offsetWidth; // (changed again during the animation: it starts over)
   pane.classList.add(dir > 0 ? 'slide-next' : 'slide-prev');
   refreshGit();
+  refreshScripts();
 }
 /** From anywhere: the card of the files in front, at this section. */
 function showSection(key: string) {
@@ -5656,6 +5663,158 @@ $<HTMLButtonElement>('sectionPicker').onclick = (e) => {
 $('sectionMenu').onclick = (e) => e.stopPropagation();
 document.addEventListener('click', closeSectionMenu);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSectionMenu(); });
+
+// ---------- Scripts ----------
+// The scripts of the project's package.json, above; below, the processes they started, in
+// any project: a server runs until it is stopped, a task until it ends. One is selected:
+// its output under the list, following its end.
+let scriptsInfo: ProjectScripts | null = null;
+let procs: ScriptProcess[] = [];
+let shownProc: number | null = null;
+let procLog = '';
+let scriptsRefresh = 0;
+let scriptError = '';
+const PLAY_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.4 2v8L10 6z" fill="currentColor"/></svg>';
+const STOP_SQUARE = '<svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2.6" y="2.6" width="6.8" height="6.8" rx="1.3" fill="currentColor"/></svg>';
+const SCRIPT_SERVER_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><rect x="1.5" y="2" width="9" height="3.3" rx="1"/><rect x="1.5" y="6.7" width="9" height="3.3" rx="1"/><circle cx="3.6" cy="3.65" r=".55" class="dot"/><circle cx="3.6" cy="8.35" r=".55" class="dot"/></svg>';
+const TASK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 3.2 4.8 6 2 8.8M6 9h4"/></svg>'; // (a prompt: run once)
+const PROC_STATES: Record<ScriptProcess['state'], string> = { running: 'en cours', stopping: 'arrêt…', done: 'terminé', failed: 'échec', stopped: 'arrêté' };
+
+async function refreshScripts() {
+  if (filesSection !== 'scripts') return;
+  const run = ++scriptsRefresh;
+  const [info, list] = await Promise.all([window.api.scriptsList().catch(() => null), window.api.scriptProcesses().catch(() => [])]);
+  if (run !== scriptsRefresh) return;
+  scriptsInfo = info;
+  procs = list;
+  renderScripts();
+}
+window.api.onScriptsChanged(async () => {
+  procs = await window.api.scriptProcesses().catch(() => procs);
+  if (shownProc !== null && !procs.some((p) => p.id === shownProc)) { shownProc = null; procLog = ''; }
+  if (filesSection === 'scripts') renderScripts();
+});
+window.api.onScriptOutput(({ id, text }) => {
+  if (id !== shownProc) return;
+  procLog = (procLog + text).slice(-400_000);
+  appendLog(text);
+});
+
+const isLive = (p: ScriptProcess) => p.state === 'running' || p.state === 'stopping';
+/** The process started from this script of the project shown, running or the last one. */
+const procOf = (name: string) => procs.filter((p) => p.dir === scriptsInfo?.dir && p.name === name).at(-1);
+
+function renderScripts() {
+  const pane = $('scriptsPane');
+  const top = pane.querySelector<HTMLElement>('.scripts-top')!;
+  const info = scriptsInfo;
+  if (!info?.found) {
+    top.replaceChildren(div('git-empty muted', viewOff() || !viewDir() ? 'Aucun projet affiché.' : 'Pas de package.json dans ce projet.'));
+  } else {
+    const group = div('group scripts-group');
+    group.innerHTML = '<div class="group-head"><span class="name">Scripts</span><span class="count"></span><span class="spacer-row"></span><span class="scripts-manager"></span></div><ul class="list tree"></ul>';
+    group.querySelector<HTMLElement>('.count')!.textContent = String(info.scripts.length);
+    group.querySelector<HTMLElement>('.scripts-manager')!.textContent = info.manager;
+    const ul = group.querySelector<HTMLElement>('.list')!;
+    for (const sc of info.scripts) ul.appendChild(scriptRow(sc));
+    const items: HTMLElement[] = [];
+    if (info.error || scriptError) items.push(div('git-error', esc(info.error || scriptError)));
+    if (!info.scripts.length && !info.error) items.push(div('git-empty muted', 'Aucun script dans le package.json.'));
+    top.replaceChildren(...items, group);
+  }
+  pane.querySelector<HTMLElement>('.procs-head .count')!.textContent = procs.length ? String(procs.length) : '';
+  const list = pane.querySelector<HTMLElement>('.procs-list')!;
+  list.replaceChildren(...(procs.length ? [...procs].reverse().map(procRow) : [div('git-none muted', 'Aucun processus lancé.')]));
+  const log = pane.querySelector<HTMLElement>('.proc-log')!;
+  log.classList.toggle('hidden', shownProc === null);
+}
+
+function scriptRow(sc: ProjectScript) {
+  const li = document.createElement('li');
+  const p = procOf(sc.name);
+  const live = p && isLive(p);
+  const node = li.appendChild(div(`node script-row ${sc.kind}${live ? ' live' : ''}${p && p.id === shownProc ? ' active' : ''}`));
+  node.innerHTML = `<span class="script-kind">${sc.kind === 'server' ? SCRIPT_SERVER_ICON : TASK_ICON}</span><span class="name"></span><span class="script-cmd"></span><button type="button" class="script-act"></button>`;
+  node.querySelector<HTMLElement>('.name')!.textContent = sc.name;
+  node.querySelector<HTMLElement>('.script-cmd')!.textContent = sc.command;
+  node.dataset.tip = `${sc.kind === 'server' ? 'Serveur : tourne jusqu’à ce qu’on l’arrête' : 'Tâche : s’arrête d’elle-même'}\n${sc.command}`;
+  node.dataset.tipSide = '';
+  const act = node.querySelector<HTMLButtonElement>('.script-act')!;
+  act.innerHTML = live ? STOP_SQUARE : PLAY_ICON;
+  act.classList.toggle('stop', Boolean(live));
+  act.disabled = p?.state === 'stopping';
+  act.setAttribute('aria-label', live ? `Arrêter ${sc.name}` : `Lancer ${sc.name}`);
+  act.dataset.tip = live ? 'Arrêter' : 'Lancer';
+  act.onclick = (e) => {
+    e.stopPropagation();
+    if (live && p) void window.api.stopScript(p.id);
+    else void runScript(sc.name);
+  };
+  // (the row: its process's output, if it has one; else it is run)
+  node.onclick = () => (p ? showProc(p.id) : runScript(sc.name));
+  return li;
+}
+
+async function runScript(name: string) {
+  scriptError = '';
+  try {
+    const id = await window.api.runScript(name);
+    procs = await window.api.scriptProcesses();
+    await showProc(id);
+  } catch (e) {
+    scriptError = errorText(e);
+    renderScripts();
+  }
+}
+
+function procRow(p: ScriptProcess) {
+  const li = document.createElement('li');
+  const node = li.appendChild(div(`node proc-row ${p.state}${p.id === shownProc ? ' active' : ''}`));
+  const here = p.dir === scriptsInfo?.dir;
+  node.innerHTML = `<span class="proc-dot"></span><span class="name"></span><span class="proc-where"></span><span class="spacer-row"></span>${p.url ? '<button type="button" class="proc-url"></button>' : ''}<span class="proc-state"></span><button type="button" class="script-act"></button>`;
+  node.querySelector<HTMLElement>('.name')!.textContent = p.name;
+  node.querySelector<HTMLElement>('.proc-where')!.textContent = here ? '' : projectLabel(p.dir);
+  const state = node.querySelector<HTMLElement>('.proc-state')!;
+  state.textContent = p.state === 'failed' && p.code !== null ? `code ${p.code}` : p.state === 'running' && p.url ? '' : PROC_STATES[p.state]; // (a server with its address: the dot says it runs)
+  const ended = p.endedAt ? ` (${fmtDuration(p.endedAt - p.startedAt)})` : '';
+  node.dataset.tip = `${p.name} · ${projectLabel(p.dir)}\n${p.command}\n${PROC_STATES[p.state]}${p.code !== null ? `, code ${p.code}` : ''}${ended}`;
+  node.dataset.tipSide = '';
+  if (p.url) {
+    const url = node.querySelector<HTMLButtonElement>('.proc-url')!;
+    url.textContent = p.url.replace(/^https?:\/\//, '').replace(/\/$/, '');
+    url.dataset.tip = `Ouvrir ${p.url} dans le navigateur`;
+    url.onclick = (e) => { e.stopPropagation(); void window.api.openScriptUrl(p.url!); };
+  }
+  const act = node.querySelector<HTMLButtonElement>('.script-act')!;
+  const live = isLive(p);
+  act.innerHTML = live ? STOP_SQUARE : '✕';
+  act.classList.toggle('stop', live);
+  act.disabled = p.state === 'stopping';
+  act.dataset.tip = live ? 'Arrêter' : 'Retirer de la liste';
+  act.onclick = (e) => { e.stopPropagation(); void (live ? window.api.stopScript(p.id) : window.api.dismissScript(p.id)); };
+  node.onclick = () => showProc(p.id === shownProc ? null : p.id);
+  return li;
+}
+
+/** A process's output under the list (another click on it hides it). */
+async function showProc(id: number | null) {
+  shownProc = id;
+  procLog = id === null ? '' : await window.api.scriptLog(id).catch(() => '');
+  if (shownProc !== id) return;
+  renderScripts();
+  const log = $('scriptsPane').querySelector<HTMLElement>('.proc-log')!;
+  log.textContent = procLog || (id === null ? '' : 'Aucune sortie pour l’instant.');
+  log.scrollTop = log.scrollHeight;
+}
+/** What it writes, added at the end: followed if the end was shown. */
+function appendLog(text: string) {
+  const log = $('scriptsPane').querySelector<HTMLElement>('.proc-log')!;
+  const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 30;
+  if (log.textContent === 'Aucune sortie pour l’instant.') log.textContent = '';
+  log.append(text);
+  if (log.textContent!.length > 450_000) log.textContent = procLog; // (the beginning goes)
+  if (atEnd) log.scrollTop = log.scrollHeight;
+}
 
 // ---------- Git ----------
 const FETCH_EVERY_MS = 5 * 60 * 1000;

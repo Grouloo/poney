@@ -1,4 +1,4 @@
-import type { AppAlert, Args, Channel, CompletionEvent, ContextMenuParams, Reply, SessionApproval, SessionEvent } from './ipc.ts' with { 'resolution-mode': 'import' };
+import type { AppAlert, Args, Channel, CompletionEvent, ContextMenuParams, Reply, ScriptOutput, SessionApproval, SessionEvent } from './ipc.ts' with { 'resolution-mode': 'import' };
 import type { QuestionAnswer } from './types.ts' with { 'resolution-mode': 'import' };
 
 const { contextBridge, ipcRenderer, webUtils } = require('electron') as typeof Electron;
@@ -131,6 +131,15 @@ const api = {
   desktopPath: call('app:desktop'),
   openFileWith: call('files:openWith'),
 
+  scriptsList: call('scripts:list'),
+  runScript: call('scripts:run'),
+  scriptProcesses: call('scripts:processes'),
+  scriptLog: call('scripts:log'),
+  stopScript: call('scripts:stop'),
+  dismissScript: call('scripts:dismiss'),
+  openScriptUrl: call('scripts:openUrl'),
+  onScriptsChanged: on('scripts:changed'),
+  onScriptOutput: onValue<ScriptOutput>('scripts:output'),
   gitStatus: call('git:status'),
   gitFileStates: call('git:fileStates'),
   gitDiff: call('git:diff'),

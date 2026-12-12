@@ -8,10 +8,12 @@ import type { TorStatus } from './agent/tor.ts';
 import type { ModelEngine } from './engine/engine.ts';
 import type { listDir, OpeningApp, ViewedFile } from './files.ts';
 import type { GitBranches, GitRepoStatus, gitFileStates } from './git.ts';
-import type { AgentEvent, ApprovalRequest, AskDraft, Choice, Config, ConversationPair, ContextStats, ConversationSummary, EngineSettings, ProjectIcon, Provider, ProviderType, PublicSettings, QuestionAnswer, Steps, ToolArgs, Viewing } from './types.ts';
+import type { AgentEvent, ApprovalRequest, AskDraft, Choice, Config, ConversationPair, ContextStats, ConversationSummary, EngineSettings, ProjectIcon, ProjectScripts, Provider, ProviderType, ScriptProcess, PublicSettings, QuestionAnswer, Steps, ToolArgs, Viewing } from './types.ts';
 
 /** An event of the agent, with the conversation it comes from. */
 export type SessionEvent = AgentEvent & { session?: string };
+/** What a process started from a script wrote. */
+export interface ScriptOutput { id: number; text: string }
 export type SessionApproval = ApprovalRequest & { session: string };
 /** A piece of a text-mode completion: its text, what it waits for (a model loading), or its end. */
 export type CompletionPiece = { type: 'text'; text: string } | { type: 'status'; text: string } | { type: 'end'; reason: string; error?: string };
@@ -236,6 +238,13 @@ export interface Channels {
   'files:trash': [[rel: string], void];
   'app:desktop': [[], string];
   'files:openWith': [[rel: string, app: string | null], void];
+  'scripts:list': [[], ProjectScripts];
+  'scripts:run': [[name: string], number];
+  'scripts:processes': [[], ScriptProcess[]];
+  'scripts:log': [[id: number], string];
+  'scripts:stop': [[id: number], void];
+  'scripts:dismiss': [[id: number], void];
+  'scripts:openUrl': [[url: string], void];
   'git:status': [[], GitRepoStatus];
   'git:fileStates': [[], FileStates];
   'git:diff': [[file: string, opts?: { staged?: boolean; oldPath?: string }], { diff: string; truncated: boolean }];

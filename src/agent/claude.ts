@@ -8,11 +8,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { unifiedDiff } from './diff.ts';
+import { askResult, answersText, cleanAnswers, questionsBody } from './ask.ts';
 import { soberPath, withAttachedPaths } from './attached.ts';
 import { loadSkills, skillDirs, withSkills, type Skill } from './skills.ts';
 import { errorMessage, isNumber, isString, list, num, parseJson, rec, str } from '../unknown.ts';
 import type { Options, PermissionMode, PermissionResult, query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
-import type { AgentEvent, Approve, Checkpoint, Choice, Config, ContextStats, Effort, Message, Plan, Steps, TaskStatus, TurnStats, ToolArgs } from '../types.ts';
+import type { AgentEvent, Approve, Checkpoint, Question, QuestionAnswer, Choice, Config, ContextStats, Effort, Message, Plan, Steps, TaskStatus, TurnStats, ToolArgs } from '../types.ts';
 
 /** What this file uses of a query. What comes out of it is unknown: the SDK moves fast. */
 export interface ClaudeQuery extends AsyncIterable<unknown> {
@@ -260,6 +261,25 @@ const insideOf = (cwd: string, file: unknown, scratch: string | null = null) => 
   return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : String(file ?? '');
 };
 
+/** The questions of Claude's AskUserQuestion, as Poney's questionnaire asks them (the options by their label). */
+// (as the card's body gives them back: one line each, spaces collapsed)
+const oneLine = (s: string, n: number) => s.replace(/\s+/g, ' ').trim().slice(0, n);
+export function claudeQuestions(input: unknown): Question[] {
+  return list(rec(input).questions).map(rec).map((q) => ({
+    question: oneLine(str(q.question) || str(q.header), 300),
+    options: list(q.options).map((o) => oneLine(isString(o) ? o : str(rec(o).label), 200)).filter(Boolean),
+    multiple: q.multiSelect === true,
+  }));
+}
+
+/** The answers as AskUserQuestion takes them: by question, as it was written, the labels picked (comma-separated) and the user's own words. */
+export function claudeAnswers(input: unknown, answers: QuestionAnswer[]): Record<string, string> {
+  return Object.fromEntries(list(rec(input).questions).map(rec).map((q, i) => {
+    const a = answers[i] ?? { choices: [], other: '' };
+    return [str(q.question) || str(q.header), [...a.choices, a.other].filter(Boolean).join(', ')];
+  }));
+}
+
 /** A tool of the Claude harness as a card of Poney. */
 export function toolView(name: string, input: unknown, cwd: string, scratch: string | null = null): { tool: string; args: ToolArgs } {
   const i = rec(input);
@@ -276,6 +296,7 @@ export function toolView(name: string, input: unknown, cwd: string, scratch: str
     case 'WebSearch': return { tool: 'web_search', args: { query: str(i.query) } };
     case 'WebFetch': return { tool: 'fetch', args: { url: str(i.url) } };
     case 'Agent': case 'Task': return { tool: 'agent', args: { title: str(i.description) || 'Sous-agent', task: str(i.prompt) } };
+    case 'AskUserQuestion': return { tool: 'ask', args: { body: questionsBody(claudeQuestions(i)) } };
     default: {
       const detail = Object.values(i).find(isString) ?? '';
       return { tool: name, args: { path: detail.replace(/\s+/g, ' ').slice(0, 120) } };
@@ -415,7 +436,6 @@ export class ClaudeAgent extends EventEmitter<{ event: [AgentEvent] }> {
           thinking: { type: 'adaptive', display: 'summarized' }, // (by default, the reasoning arrives empty)
           permissionMode: MODES[this.choice.mode ?? ''] ?? 'default',
           canUseTool: (name, input, { toolUseID, title }) => this.canUse(state, name, input, { toolUseID, title }),
-          disallowedTools: ['AskUserQuestion'], // (it asks in the conversation instead)
           includePartialMessages: true,
           systemPrompt: { type: 'preset', preset: 'claude_code' },
           settingSources: ['user', 'project', 'local'],
@@ -628,9 +648,22 @@ export class ClaudeAgent extends EventEmitter<{ event: [AgentEvent] }> {
   /** The permission of a tool: the question of Poney's interface, on the tool's card. */
   async canUse(state: TurnState, name: string, input: Record<string, unknown>, { toolUseID, title }: { toolUseID?: string; title?: string } = {}): Promise<PermissionResult> {
     const t = this.startTool(state, toolUseID ?? '', name, input, null); // (already shown, as a rule)
+    if (name === 'AskUserQuestion') return this.ask(state, toolUseID ?? '', t, input);
     const answer = await this.approve({ id: t.id, tool: t.tool, command: title ?? t.tool, claude: true });
     if (answer === true || (answer && answer.ok)) return { behavior: 'allow', updatedInput: input };
     return { behavior: 'deny', message: String((answer ? answer.reason : '') ?? '').trim() || 'The user refused.' };
+  }
+
+/** Claude's questions: Poney's questionnaire, its answers given back as the tool's (the card ends with them, to resume from it). */
+  async ask(state: TurnState, toolUseId: string, t: ToolEntry, input: Record<string, unknown>): Promise<PermissionResult> {
+    const questions = claudeQuestions(input);
+    if (!questions.some((q) => q.question)) return { behavior: 'deny', message: 'No question found.' };
+    const answer = await this.approve({ id: t.id, tool: 'ask', questions });
+    const answers = typeof answer === 'object' && answer.ok ? cleanAnswers(questions, answer.answers) : null;
+    state.results.add(toolUseId); // (the tool's own result would say it again)
+    this.emitFor(t.parent, state, { type: 'action_end', id: t.id, ok: Boolean(answers), output: answers ? answersText(questions, answers) : 'Questionnaire fermé sans réponse.', meta: answers ? { answers } : {} });
+    if (!answers) return { behavior: 'deny', message: askResult(questions, null) };
+    return { behavior: 'allow', updatedInput: { ...input, answers: claudeAnswers(input, answers) } };
   }
 
   onResult(m: Record<string, unknown>): { reason: string; stats: TurnStats } {

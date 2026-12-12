@@ -517,3 +517,36 @@ export interface ChatOptions {
 }
 
 export type StreamChat = (opts: ChatOptions) => AsyncIterable<ModelChunk>;
+
+// ---------- the scripts of a project (package.json) and the processes they started ----------
+/** A task ends by itself (build, test); a server runs until it is stopped (dev, start, watch). */
+export type ScriptKind = 'task' | 'server';
+
+export interface ProjectScript {
+  name: string;
+  command: string;
+  kind: ScriptKind;
+}
+
+/** The scripts of the project shown: none without a package.json; how they are run (npm, pnpm, yarn, bun). */
+export interface ProjectScripts {
+  dir: string;
+  found: boolean;
+  manager: string;
+  scripts: ProjectScript[];
+  error?: string;
+}
+
+/** A process started from a script, in any project: running, or finished (until it is dismissed). */
+export interface ScriptProcess {
+  id: number;
+  dir: string;
+  name: string;
+  command: string;
+  kind: ScriptKind;
+  state: 'running' | 'stopping' | 'done' | 'failed' | 'stopped';
+  code: number | null;
+  startedAt: number;
+  endedAt: number | null;
+  url: string | null; // (a server's address, as its output says it)
+}
