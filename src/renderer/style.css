@@ -285,7 +285,22 @@ body:has(dialog[open]) .topbar { -webkit-app-region: no-drag; }
 /* (darker while it asks: the questions stand apart from the field they replace) */
 .composer-box.asking { background: color-mix(in srgb, var(--surface) 55%, #000); }
 @media (prefers-color-scheme: light) { .composer-box.asking { background: color-mix(in srgb, var(--panel-2) 85%, #000); } }
-.questionnaire { display: flex; flex-direction: column; gap: 14px; padding: 8px 8px 12px; max-height: min(56vh, 480px); overflow-y: auto; }
+.questionnaire { display: flex; flex-direction: column; gap: 14px; padding: 8px 8px 12px; max-height: min(56vh, 480px); overflow-y: auto; position: relative; }
+/* Folding: a chevron by the first line; folded, one bar with the question shown, which unfolds it. */
+.q-fold { position: absolute; top: 6px; right: 6px; z-index: 1; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: none; border-radius: 7px; background: none; color: var(--muted); }
+.q-fold:hover { background: var(--panel-2); color: var(--text); }
+.q-fold svg, .q-unfold svg { width: 14px; height: 14px; flex: none; }
+.questionnaire legend { padding-right: 34px !important; }
+.q-unfold { display: none; align-items: center; gap: 10px; width: 100%; min-width: 0; padding: 4px 6px; border: none; border-radius: 8px; background: none; color: var(--text); font-size: 14px; text-align: left; }
+.q-unfold:hover { background: var(--panel-2); }
+.q-unfold-title { flex: none; font-weight: 600; }
+.q-unfold-where { flex: none; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.q-unfold-where:empty { display: none; }
+.q-unfold-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.questionnaire.folded { padding: 4px 4px 6px; }
+.questionnaire.folded > :not(.q-unfold) { display: none !important; }
+.questionnaire.folded > .q-unfold { display: flex; }
+
 
 /* The stepper: one dot per question, joined; answered ones filled, the current one ringed. */
 .q-steps { display: flex; align-items: center; justify-self: center; }

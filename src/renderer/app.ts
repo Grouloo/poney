@@ -422,6 +422,8 @@ function add<T extends HTMLElement>(el: T): T {
 
 const SEND_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3.5M3.8 7.5 8 3.3l4.2 4.2"/></svg>';
 const CHEV_LEFT = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>';
+const CHEV_DOWN = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6 8 10.5 12.5 6"/></svg>';
+const CHEV_UP = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 10 8 5.5 12.5 10"/></svg>';
 const CHEV_RIGHT = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>';
 const STOP_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.6" fill="currentColor"/></svg>';
 for (const p of panes) p.sendBtn.innerHTML = SEND_ICON;
@@ -3495,6 +3497,10 @@ function saveAskDraft(draft: AskDraft | null) {
   askSaveTimer = setTimeout(() => inPane(p, () => window.api.setAskDraft(draft)), 300);
 }
 
+/** The questionnaires folded to a bar (by their questions): drawn again folded, until unfolded. */
+const foldedAsks = new Set<string>();
+try { const kept: unknown = JSON.parse(localStorage.getItem('foldedAsks') ?? '[]'); if (Array.isArray(kept)) for (const k of kept) if (typeof k === 'string') foldedAsks.add(k); } catch {}
+const keepFolded = () => { try { localStorage.setItem('foldedAsks', JSON.stringify([...foldedAsks].slice(-20))); } catch {} };
 function showQuestionnaire(card: HTMLElement, id: number, questions: Question[]) {
   closeQuestionnaire();
   if (!card.querySelector('.ask-wait')) card.appendChild(div('ask-wait', 'En attente de vos réponses, dans la zone de saisie'));
@@ -3503,7 +3509,9 @@ function showQuestionnaire(card: HTMLElement, id: number, questions: Question[])
   form.dataset.id = String(id);
   const n = questions.length;
   const key = askKey(questions);
-  form.innerHTML = questions.map((q, i) => `<fieldset class="q" data-step="${i}"><legend>${esc(q.question)}${q.multiple || !q.options.length ? '' : ' <span class="muted">(un seul choix)</span>'}</legend>${
+  form.innerHTML = `<button type="button" class="q-fold" data-tip="Replier les questions" aria-label="Replier les questions">${CHEV_DOWN}</button>` +
+    `<button type="button" class="q-unfold" aria-label="Déplier les questions"><span class="q-unfold-title">Questions</span><span class="q-unfold-where"></span><span class="q-unfold-text"></span>${CHEV_UP}</button>` +
+    questions.map((q, i) => `<fieldset class="q" data-step="${i}"><legend>${esc(q.question)}${q.multiple || !q.options.length ? '' : ' <span class="muted">(un seul choix)</span>'}</legend>${
     q.options.map((o) => `<label class="q-opt"><input type="${q.multiple ? 'checkbox' : 'radio'}" name="q${i}" value="${esc(o)}"><span>${esc(o)}</span></label>`).join('')
   }<input type="text" class="q-other" name="other${i}" placeholder="${q.options.length ? 'Autre réponse ou précision…' : 'Votre réponse…'}"></fieldset>`).join('') +
     `<div class="q-actions"><button type="button" class="ghost q-skip">Ignorer</button><div class="q-steps" role="group">${questions.map((q, i) => `<button type="button" class="q-step" data-step="${i}" title="${esc(q.question)}">${i + 1}</button>`).join('<span class="q-link"></span>')}</div><div class="q-nav"><button type="button" class="ghost q-prev">${CHEV_LEFT}<span>Précédent</span></button><button type="submit" class="primary q-next"></button></div></div>`;
@@ -3548,7 +3556,10 @@ function showQuestionnaire(card: HTMLElement, id: number, questions: Question[])
     form.querySelectorAll<HTMLElement>('.q-link').forEach((l, i) => l.classList.toggle('done', i < step));
     form.querySelector<HTMLElement>('.q-steps')!.classList.toggle('hidden', n < 2);
     form.querySelector<HTMLElement>('.q-prev')!.classList.toggle('hidden', n < 2);
+    form.querySelector<HTMLElement>('.q-unfold-where')!.textContent = n > 1 ? `${step + 1}/${n}` : '';
+    form.querySelector<HTMLElement>('.q-unfold-text')!.textContent = questions[step].question;
     keep();
+    if (form.classList.contains('folded')) { fitComposer(); return; }
     (form.querySelector<HTMLElement>(`.q[data-step="${step}"] input:checked`) ?? form.querySelector<HTMLElement>(`.q[data-step="${step}"] input`))?.focus();
     fitComposer();
   };
@@ -3568,6 +3579,8 @@ function showQuestionnaire(card: HTMLElement, id: number, questions: Question[])
   form.onchange = keep;
   const send = (given: QuestionAnswer[] | null) => {
     askDrafts.delete(key);
+    foldedAsks.delete(key);
+    keepFolded();
     saveAskDraft(null);
     closeQuestionnaire();
     window.api.answer(id, given);
@@ -3575,12 +3588,26 @@ function showQuestionnaire(card: HTMLElement, id: number, questions: Question[])
   // (Enter, or the button: the next question, then sending on the last one)
   form.onsubmit = (e) => {
     e.preventDefault();
+    if (form.classList.contains('folded')) return;
     if (step < n - 1) go(step + 1);
     else send(answers());
   };
   form.querySelector<HTMLElement>('.q-prev')!.onclick = () => go(step - 1);
   form.querySelectorAll<HTMLElement>('.q-step').forEach((b) => { b.onclick = () => go(Number(b.dataset.step)); });
   form.querySelector<HTMLElement>('.q-skip')!.onclick = () => send(null);
+  // (folded: a bar with the question shown, to read the conversation above; unfolded where it was)
+  const fold = (folded: boolean) => {
+    form.classList.toggle('folded', folded);
+    if (folded) foldedAsks.add(key); else foldedAsks.delete(key);
+    keepFolded();
+    hideTip();
+    fitComposer();
+    if (folded) form.querySelector<HTMLElement>('.q-unfold')!.focus();
+    else (form.querySelector<HTMLElement>(`.q[data-step="${step}"] input:checked`) ?? form.querySelector<HTMLElement>(`.q[data-step="${step}"] input`))?.focus();
+  };
+  form.querySelector<HTMLElement>('.q-fold')!.onclick = () => fold(true);
+  form.querySelector<HTMLElement>('.q-unfold')!.onclick = () => fold(false);
+  form.classList.toggle('folded', foldedAsks.has(key));
   form.onkeydown = (e) => {
     // (Escape in a field: back to the previous question)
     if (e.key === 'Escape' && step > 0) { e.preventDefault(); go(step - 1); }
