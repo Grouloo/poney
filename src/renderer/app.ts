@@ -2288,7 +2288,7 @@ for (const area of [...panes.map((p) => p.transcript), $('agentPanelBody')]) {
     const link = inPane(p, () => linkedFile(href, activeDir()));
     if (!link) return;
     if (p !== focused) focusPane(p);
-    void openFile(link.path, { tab: true, lines: link.lines });
+    void openFile(link.path, { tab: true, lines: link.lines, link: true });
   });
   // On a link to lines of a file: the passage, in a floating bubble.
   area.addEventListener('mouseover', (e) => {
@@ -6252,7 +6252,8 @@ function viewing(): Viewing | null {
 
 // ---------- the viewer's tabs: a middle click opens a file beside the one shown ----------
 /** The files open in the viewer (a bar shows from two), each read through its pane. */
-let viewerTabs: { path: string; pane: Pane | null; scroll: number; dir: string | null; state?: string; lines?: Lines }[] = [];
+// (previewed: its link's lines are marked, but the formatted view was asked for all the same)
+let viewerTabs: { path: string; pane: Pane | null; scroll: number; dir: string | null; state?: string; lines?: Lines; previewed?: boolean }[] = [];
 
 function renderTabs() {
   const bar = $('viewerTabs');
@@ -6317,7 +6318,7 @@ function closeViewer() {
 }
 
 /** Opens a file in the viewer: in place of the one shown, or in a tab of its own beside it. */
-async function openFile(rel: string, { keepScroll = false, over, tab = false, edit = false, lines: marked }: { keepScroll?: boolean; over?: Pane; tab?: boolean; edit?: boolean; lines?: Lines } = {}) {
+async function openFile(rel: string, { keepScroll = false, over, tab = false, edit = false, lines: marked, link = false }: { keepScroll?: boolean; over?: Pane; tab?: boolean; edit?: boolean; lines?: Lines; link?: boolean } = {}) {
   if (inTextMode() && !keepScroll) return void tmOpen(rel); // (the text mode works on the files: opened there)
   if (!leaveEditor(rel)) return;
   const body = $('viewerBody');
@@ -6326,7 +6327,7 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
   if (current && rel !== shown) current.scroll = body.scrollTop;
   const existing = shown ? viewerTabs.find((t) => t.path === rel) : undefined;
   const scroll = keepScroll && rel === shown ? body.scrollTop : rel === shown ? 0 : existing?.scroll ?? 0;
-  const marks = marked ?? existing?.lines; // (a tab shown again: the lines of its link still marked)
+  const marks = link ? marked : marked ?? existing?.lines; // (a tab shown again: the lines of its link still marked; a link, its own lines or none)
   if (existing && !over) viewerPane = existing.pane; // (a tab of the other project stays read there)
   else if (rel !== shown || over) {
     viewerPane = paneOfFolder() ?? focused;
@@ -6348,7 +6349,7 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
   const from = viewerTabs.findIndex((t) => t.path === shown);
   if (at >= 0) {
     viewerTabs[at].pane = viewerPane;
-    if (marked) viewerTabs[at].lines = marked;
+    if (marked || link) { viewerTabs[at].lines = marked; viewerTabs[at].previewed = false; } // (a link followed again: its lines, or none)
   }
   else if (from < 0) viewerTabs = [entry];
   else if (tab) viewerTabs.splice(from + 1, 0, entry);
@@ -6373,7 +6374,8 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
   const markdownFile = f.kind === 'text' && /\.(md|markdown|mdx)$/i.test(f.path);
   const proseFile = f.kind === 'text' && /\.txt$/i.test(f.path);
   $<HTMLButtonElement>('viewerMode').classList.toggle('hidden', !markdownFile && !proseFile);
-  if ((markdownFile || proseFile) && f.kind === 'text' && mdView === 'preview' && !marks) { // (lines asked: the code, numbered)
+  const previewed = viewerTabs.find((t) => t.path === f.path)?.previewed;
+  if ((markdownFile || proseFile) && f.kind === 'text' && mdView === 'preview' && (!marks || previewed)) { // (lines asked: the code, numbered, until Aperçu)
     $<HTMLButtonElement>('viewerMode').textContent = 'Code';
     $('viewerInfo').textContent = `${f.content.split('\n').length} lignes · ${formatSize(f.size)}${f.truncated ? ' · tronqué' : ''}`;
     if (markdownFile) showDocument(body, f);
@@ -6491,7 +6493,11 @@ $<HTMLButtonElement>('viewerCancel').onclick = () => {
 let mdView = 'preview';
 try { mdView = localStorage.getItem('mdView') || 'preview'; } catch {}
 $<HTMLButtonElement>('viewerMode').onclick = () => {
-  mdView = mdView === 'preview' ? 'code' : 'preview';
+  // (from what is shown, not the setting: a link's lines show the code whatever the setting is)
+  const toPreview = $<HTMLButtonElement>('viewerMode').textContent === 'Aperçu';
+  mdView = toPreview ? 'preview' : 'code';
+  const tab = viewerTabs.find((t) => t.path === openPath);
+  if (tab) tab.previewed = toPreview;
   try { localStorage.setItem('mdView', mdView); } catch {}
   if (openPath) openFile(openPath);
 };
