@@ -331,7 +331,8 @@ export class AntigravityAgent extends EventEmitter<{ event: [AgentEvent] }> {
     try {
       if (!this.executable) throw new Error('Antigravity n’est pas installé sur cette machine (programme « agy »).');
       if (turnId) this.checkpoints.push({ turnId, session: this.preamble ? undefined : this.sessionId, length: this.messages.length });
-      let content = (this.preamble ?? '') + this.prompt(text, turnId) + (this.approve ? ASK_NOTE : '');
+      // (how to ask: in its first message only, its conversation keeps it; at each one, a model asks at each one)
+      let content = (this.preamble ?? '') + this.prompt(text, turnId) + (this.approve && !this.sessionId ? ASK_NOTE : '');
       // Its answer ends on questions: Poney's questionnaire, then agy again with the answers, in the same turn.
       for (;;) {
         ({ reason, stats, errorShown } = await this.run(state, content, look));

@@ -103,4 +103,4 @@ export function splitAsk(text: string): { text: string; questions: Question[] } 
 }
 
 /** For a harness that cannot ask on its own (agy, headless): Poney's questionnaire, in a few words. */
-export const ASK_NOTE = `\n\n(To ask the user questions with proposed answers, end your answer with an <ask> block and stop there: the answers come in the next message. ${ASK_FORMAT})`;
+export const ASK_NOTE = `\n\n(Only when you cannot go on without a choice of the user's, ask: end your answer with an <ask> block and stop there, the answers come in the next message. ${ASK_FORMAT} Otherwise, do the work with the most reasonable option, and say which.)`;

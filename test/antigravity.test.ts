@@ -273,6 +273,20 @@ test('an answer that ends on questions: Poney\'s questionnaire, then agy again w
   assert.ok(!agent.running);
 });
 
+test('how to ask goes with the first message only, saying when to: its conversation keeps it', async () => {
+  const { agent, script, args } = await fakeAgy();
+  agent.approve = async () => false;
+  await script({ stdout: [result({ conversation_id: 'c1', status: 'SUCCESS', response: 'Fait.' })] });
+  await agent.send('première');
+  const first = await args();
+  assert.match(first[1], /^première[\s\S]*Only when you cannot go on without a choice[\s\S]*<ask> block[\s\S]*most reasonable option/);
+  await script({ stdout: [result({ conversation_id: 'c1', status: 'SUCCESS', response: 'Encore.' })] });
+  await agent.send('deuxième');
+  const second = await args();
+  assert.equal(second[second.indexOf('--conversation') + 1], 'c1');
+  assert.doesNotMatch(second[1], /<ask>/);
+});
+
 test('stopped while its questions wait: the turn ends there, agy is not run again', async () => {
   const { agent, events, script } = await fakeAgy();
   await script({ stdout: [result({ conversation_id: 'c1', status: 'SUCCESS', response: '<ask>\n? Laquelle ?\n- A\n- B\n</ask>' })] });
