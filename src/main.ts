@@ -274,6 +274,7 @@ class Session {
       this.agent.choice = this.choice;
       this.agent.executable = findAgy();
       this.agent.autoSkills = settings.config.autoSkills;
+      this.agent.browser = settings.config.agyBrowser ? browserServer?.endpoint(this.key) ?? null : null;
     }
     if (this.agent.harness === 'claude') {
       this.agent.choice = this.choice;
@@ -600,8 +601,16 @@ function handle<C extends Channel>(channel: C, guards: Guards<Args<C>>, fn: (...
 }
 
 handle('settings:get', [], () => publicSettings());
-handle('settings:setConfig', [isObject], (patch) => {
+handle('settings:setConfig', [isObject], async (patch) => {
+  const agyBefore = settings.config.agyBrowser;
   settings.config = { ...settings.config, ...patch };
+  if (settings.config.agyBrowser !== agyBefore) {
+    try { await syncAgyBrowser(); } catch (e) {
+      settings.config.agyBrowser = agyBefore;
+      saveSettings();
+      throw new Error(`Antigravity n’a pas pu être configuré : ${errorMessage(e)}`);
+    }
+  }
   saveSettings();
   nativeTheme.themeSource = settings.config.theme;
   for (const s of sessions.values()) if (s.agent) s.applyConfig();
@@ -1522,6 +1531,27 @@ const browsers = new ElectronBrowsers({
   used: (key, url) => send('browser:used', { key, url }),
 });
 let browserServer: BrowserServer | null = null;
+// Antigravity reads MCP servers only from its global configuration: there, a server "poney" starts the bridge
+// (src/browser-bridge.ts) with this Electron as Node; Poney gives it the conversation's address when it runs agy.
+const AGY_MCP = path.join(os.homedir(), '.gemini', 'config', 'mcp_config.json');
+const agyRun = (args: string[]) => new Promise<void>((resolve, reject) => {
+  const agy = findAgy();
+  if (!agy) return reject(new Error('agy n’est pas installé.'));
+  execFile(agy, args, { timeout: 30_000 }, (error, _out, err) => (error ? reject(new Error(String(err).trim() || errorMessage(error))) : resolve()));
+});
+async function syncAgyBrowser() {
+  if (!findAgy()) return;
+  let entry: Record<string, unknown> = {};
+  try { entry = rec(rec(rec(parseJson(fs.readFileSync(AGY_MCP, 'utf8'))).mcpServers).poney); } catch {}
+  const bridge = path.join(here, 'browser-bridge.js');
+  const ours = list(entry.args).some((a) => str(a).endsWith('browser-bridge.js'));
+  if (!settings.config.agyBrowser) {
+    if (ours) await agyRun(['mcp', 'remove', 'poney']);
+    return;
+  }
+  if (str(entry.command) === process.execPath && list(entry.args).length === 1 && str(list(entry.args)[0]) === bridge && str(rec(entry.env).ELECTRON_RUN_AS_NODE) === '1') return;
+  await agyRun(['mcp', 'add', '--env', 'ELECTRON_RUN_AS_NODE=1', 'poney', process.execPath, bridge]); // (where Poney is now: it may have moved)
+}
 handle('browser:attach', [isString, isNumber], (key, id) => browsers.attach(key, id));
 handle('browser:external', [isString], (url) => { if (/^https?:\/\//i.test(url)) void shell.openExternal(url); });
 // (a server's address, as its output gave it: on this machine only)
@@ -1778,6 +1808,7 @@ app.whenReady().then(() => {
   store = new ConversationStore(path.join(app.getPath('userData'), 'conversations'));
   pruneOffProject();
   setupBrowserPartition();
+  syncAgyBrowser().catch((e) => logError('agy browser', e));
   startBrowserServer(browsers).then((server) => {
     browserServer = server;
     // (to drive it from a test instance: PONEY_BROWSER_DEBUG=1 prints the address and token of a conversation "<key>")

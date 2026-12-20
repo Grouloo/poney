@@ -12,6 +12,7 @@ import readline from 'node:readline';
 import { soberPath, withAttachedPaths } from './attached.ts';
 import { ASK_NOTE, askResult, answersText, cleanAnswers, questionsBody, splitAsk } from './ask.ts';
 import { loadSkills, skillDirs, withSkills, type Skill } from './skills.ts';
+import { SERVER_NAME as BROWSER_SERVER, browserArgs } from '../browser-mcp.ts';
 import { errorMessage, isRecord, isString, list, num, parseJson, rec, str } from '../unknown.ts';
 import type { AgentEvent, Approve, Checkpoint, Question, QuestionAnswer, Choice, Config, ContextStats, Message, Plan, Steps, TurnStats, ToolArgs } from '../types.ts';
 
@@ -160,6 +161,12 @@ export function toolView(name: string, input: unknown, cwd: string, scratch: str
   if (/^(search_web|web_search)$/.test(n)) return { tool: 'web_search', args: { query: arg(i, 'query') ?? '' } };
   if (/^(read_url_content|fetch|read_url)$/.test(n)) return { tool: 'fetch', args: { url: arg(i, 'url') ?? '' } };
   if (n === 'invoke_subagent') return { tool: 'agent', args: { title: arg(i, 'role', 'typename') || 'Sous-agent', task: arg(i, 'prompt') ?? '' } };
+  // (an MCP tool: Poney's browser panel, through src/browser-bridge.ts)
+  if (n === 'call_mcp_tool' && arg(i, 'servername') === BROWSER_SERVER) {
+    const action = /^browser_(\w+)$/.exec(arg(i, 'toolname') ?? '');
+    const a = Object.entries(i).find(([k]) => k.toLowerCase() === 'arguments')?.[1];
+    if (action) return { tool: 'browser', args: browserArgs(action[1], rec(value(a))) };
+  }
   if (n === 'generate_image') return { tool: 'image', args: { path: (arg(i, 'imagename') ?? arg(i, 'prompt') ?? '').slice(0, 120) } };
   const detail = Object.values(i).map(value).find(isString) ?? '';
   return { tool: name, args: { path: detail.replace(/\s+/g, ' ').slice(0, 120) } };
@@ -216,6 +223,7 @@ export class AntigravityAgent extends EventEmitter<{ event: [AgentEvent] }> {
   executable: string | null;
   skillsDir: string | null;
   attachDir: string | null; // the conversation's private folder, where attached files are copied
+  browser: { url: string; headers: Record<string, string> } | null; // the MCP address of the conversation's page in the browser panel (see src/browser-bridge.ts)
   choice: Choice;
   sessionId: string | null;
   config: Partial<Config>;
@@ -248,6 +256,7 @@ export class AntigravityAgent extends EventEmitter<{ event: [AgentEvent] }> {
     this.executable = executable;
     this.skillsDir = skillsDir;
     this.attachDir = attachDir;
+    this.browser = null;
     this.choice = {};
     this.sessionId = null; // the Antigravity conversation, resumed at each message
     this.config = {};
@@ -313,7 +322,16 @@ export class AntigravityAgent extends EventEmitter<{ event: [AgentEvent] }> {
     // (no --effort: agy refuses it, its models carry their level in their name, as gemini-4-argon-high)
     if (this.choice.mode === 'auto') args.push('--dangerously-skip-permissions');
     else if (this.choice.mode === 'plan') args.push('--mode', 'plan');
+    // (Poney's browser: its tools allowed for this run only, the user sees them work; nothing is saved in agy)
+    if (this.browser && this.choice.mode !== 'auto') args.push('--settings', JSON.stringify({ permissions: { allow: [`mcp(${BROWSER_SERVER}/*)`] } }));
     return args;
+  }
+
+  /** agy's environment: the address of the conversation's page in the browser panel, for the bridge agy starts. */
+  env(): NodeJS.ProcessEnv {
+    if (!this.browser) return process.env;
+    const token = (this.browser.headers.Authorization ?? '').replace(/^Bearer /, '');
+    return { ...process.env, PONEY_BROWSER_URL: this.browser.url, PONEY_BROWSER_TOKEN: token };
   }
 
   async send(text: string, { turnId }: { turnId?: string } = {}): Promise<void> {
@@ -372,7 +390,7 @@ export class AntigravityAgent extends EventEmitter<{ event: [AgentEvent] }> {
     let errorShown = false;
     this.messages.push({ role: 'user', content });
     if (this.sessionId) this.track(state, this.sessionId, true);
-    const child = spawn(this.executable, this.args(content), { cwd: this.cwd, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(this.executable, this.args(content), { cwd: this.cwd, env: this.env(), stdio: ['ignore', 'pipe', 'pipe'] });
     this.child = child;
     let stderr = '';
     child.stderr?.on('data', (d) => { stderr = (stderr + String(d)).slice(-4000); });

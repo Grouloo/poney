@@ -389,3 +389,19 @@ test('a resumed conversation: the figures under the answer are this message\'s, 
   assert.equal(stats.steps, 2);
   assert.ok(stats.totalMs <= Date.now() - t0 && stats.totalMs < 60_000);
 });
+
+test('Antigravity gets the browser panel through the bridge: its address in the environment, its tools allowed for the run', () => {
+  const a = new AntigravityAgent({ cwd: '/project', executable: '/bin/agy', brain: '/tmp/none' });
+  a.choice = { engine: 'antigravity', model: 'm', mode: 'manual' };
+  assert.ok(!a.args('x').includes('--settings'));
+  assert.equal(a.env().PONEY_BROWSER_URL, undefined);
+  a.browser = { url: 'http://127.0.0.1:4000/mcp/conv-1', headers: { Authorization: 'Bearer tok' } };
+  const args = a.args('x');
+  assert.deepEqual(parseJson(args[args.indexOf('--settings') + 1]), { permissions: { allow: ['mcp(poney/*)'] } });
+  assert.deepEqual([a.env().PONEY_BROWSER_URL, a.env().PONEY_BROWSER_TOKEN], ['http://127.0.0.1:4000/mcp/conv-1', 'tok']);
+  a.choice = { ...a.choice, mode: 'auto' }; // (everything is allowed already)
+  assert.ok(!a.args('x').includes('--settings'));
+  // agy's call to an MCP tool, as the card of a browser step
+  assert.deepEqual(toolView('call_mcp_tool', { ServerName: 'poney', ToolName: 'browser_navigate', Arguments: { url: 'localhost:3000' } }, '/project'), { tool: 'browser', args: { action: 'navigate', url: 'localhost:3000', detail: 'localhost:3000' } });
+  assert.equal(toolView('call_mcp_tool', { ServerName: 'github', ToolName: 'list_issues', Arguments: {} }, '/project').tool, 'call_mcp_tool');
+});

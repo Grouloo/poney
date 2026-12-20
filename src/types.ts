@@ -14,6 +14,7 @@ export type ChatFont = 'seravek' | 'system';
 
 export interface Config {
   autoSkills: boolean;
+  agyBrowser: boolean; // Poney's browser given to Antigravity (a server in agy's global MCP configuration)
   theme: Theme;
   provider: string;
   baseUrl: string;

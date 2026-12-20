@@ -93,6 +93,19 @@ export const TOOLS: Tool[] = [
   },
 ];
 
+/** A call to the browser panel's tools (any harness), as the arguments of its card: what it does, and to what. */
+export function browserArgs(action: string, i: Record<string, unknown>): Record<string, string> {
+  const ref = typeof i.ref === 'number' ? `[${i.ref}]` : undefined;
+  const detail = action === 'navigate' ? str(i.url)
+    : action === 'type' ? [ref, JSON.stringify(str(i.text).slice(0, 80))].filter(Boolean).join(' ')
+      : action === 'click' ? ref ?? (typeof i.x === 'number' ? `(${i.x}, ${i.y})` : '')
+        : action === 'press' ? str(i.keys)
+          : action === 'evaluate' ? str(i.expression).replace(/\s+/g, ' ').slice(0, 120)
+            : action === 'wait' ? str(i.text) || (typeof i.ms === 'number' ? `${i.ms} ms` : '')
+              : action === 'scroll' ? `${num(i.dy)} px` : '';
+  return { action, ...(action === 'navigate' ? { url: str(i.url) } : {}), detail };
+}
+
 /** The MCP server's name, as the harnesses prefix its tools (Claude: `mcp__poney__browser_navigate`). */
 export const SERVER_NAME = 'poney';
 const PROTOCOL = '2025-06-18';

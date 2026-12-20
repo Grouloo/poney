@@ -11,7 +11,7 @@ import { unifiedDiff } from './diff.ts';
 import { askResult, answersText, cleanAnswers, questionsBody } from './ask.ts';
 import { soberPath, withAttachedPaths } from './attached.ts';
 import { loadSkills, skillDirs, withSkills, type Skill } from './skills.ts';
-import { SERVER_NAME as BROWSER_SERVER } from '../browser-mcp.ts';
+import { SERVER_NAME as BROWSER_SERVER, browserArgs } from '../browser-mcp.ts';
 import { errorMessage, isNumber, isString, list, num, parseJson, rec, str } from '../unknown.ts';
 import type { Options, PermissionMode, PermissionResult, query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentEvent, Approve, Checkpoint, Question, QuestionAnswer, Choice, Config, ContextStats, Effort, Message, Plan, Steps, TaskStatus, TurnStats, ToolArgs } from '../types.ts';
@@ -279,19 +279,6 @@ export function claudeAnswers(input: unknown, answers: QuestionAnswer[]): Record
     const a = answers[i] ?? { choices: [], other: '' };
     return [str(q.question) || str(q.header), [...a.choices, a.other].filter(Boolean).join(', ')];
   }));
-}
-
-/** A call to the browser panel's tools (any harness), as the arguments of its card: what it does, and to what. */
-export function browserArgs(action: string, i: Record<string, unknown>): ToolArgs {
-  const ref = typeof i.ref === 'number' ? `[${i.ref}]` : undefined;
-  const detail = action === 'navigate' ? str(i.url)
-    : action === 'type' ? [ref, JSON.stringify(str(i.text).slice(0, 80))].filter(Boolean).join(' ')
-      : action === 'click' ? ref ?? (typeof i.x === 'number' ? `(${i.x}, ${i.y})` : '')
-        : action === 'press' ? str(i.keys)
-          : action === 'evaluate' ? str(i.expression).replace(/\s+/g, ' ').slice(0, 120)
-            : action === 'wait' ? str(i.text) || (typeof i.ms === 'number' ? `${i.ms} ms` : '')
-              : action === 'scroll' ? `${num(i.dy)} px` : '';
-  return { action, ...(action === 'navigate' ? { url: str(i.url) } : {}), detail };
 }
 
 /** A tool of the Claude harness as a card of Poney. */

@@ -156,8 +156,13 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
   127.0.0.1 with a token, one address per conversation, so each drives its own page; they need no approval, and the
   panel opens when its conversation is shown with no other panel open. Clicks and keys are real input events. A
   closed panel is parked transparent under the window, still drawn, so a page can be captured while the user is
-  elsewhere (and Chromium is told not to stop drawing a hidden window). Antigravity does not get it yet: agy reads
-  MCP servers only from its global configuration (`src/browser.ts`, `src/browser-mcp.ts`).
+  elsewhere (and Chromium is told not to stop drawing a hidden window) (`src/browser.ts`, `src/browser-mcp.ts`).
+- **Antigravity too, with a switch** (Réglages › Fournisseurs › Antigravity › Navigateur de Poney): agy reads MCP
+  servers only from its global configuration, so Poney adds a server `poney` to `~/.gemini/config/mcp_config.json`
+  (`agy mcp add`, removed when the switch is turned off). It runs `src/browser-bridge.ts` with Poney's Electron as
+  Node; Poney runs agy with the conversation's address in `PONEY_BROWSER_URL` and `PONEY_BROWSER_TOKEN`, so the bridge
+  drives that conversation's page. Run outside Poney, the bridge has no tools. In Manuel and Plan, the browser's tools
+  are allowed for each run only (`--settings` with `mcp(poney/*)`); nothing else of agy's rules changes.
 
 ### The input
 

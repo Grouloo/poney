@@ -1214,8 +1214,31 @@ function antigravityCard(p: Provider) {
       ...(l.disabled ? { note: 'Sans objet pour l’instant' } : {}),
     }])),
   })));
+  if (antigravity.installed && p.enabled) agyBrowserSwitch(card);
   modelChecks(card, p, antigravity.models.map((m) => ({ id: m.value, name: m.name })));
   return card;
+}
+
+/** Poney's browser for Antigravity: a server in agy's global MCP configuration, said as such. */
+function agyBrowserSwitch(card: HTMLElement) {
+  const box = card.appendChild(div('provider-models'));
+  const row = box.appendChild(document.createElement('label'));
+  row.className = 'provider-check';
+  const check = row.appendChild(document.createElement('input'));
+  check.type = 'checkbox';
+  check.className = 'switch';
+  check.checked = settings.config.agyBrowser;
+  row.appendChild(document.createElement('span')).textContent = 'Navigateur de Poney';
+  const note = box.appendChild(div('muted'));
+  note.textContent = 'Antigravity teste dans le panneau Navigateur de sa conversation, comme Claude. agy ne lit ses serveurs MCP que dans sa configuration globale : Poney y inscrit un serveur « poney » (~/.gemini/config/mcp_config.json), sans outil quand agy tourne hors de Poney, et le retire si vous désactivez ceci.';
+  check.onchange = () => afterSlide(async () => {
+    try {
+      settings = await window.api.setConfig({ agyBrowser: check.checked });
+    } catch (e) {
+      check.checked = settings.config.agyBrowser;
+      note.textContent = errorMessage(e);
+    }
+  });
 }
 
 // ---------- Claude login ----------

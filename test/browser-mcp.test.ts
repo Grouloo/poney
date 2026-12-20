@@ -78,3 +78,43 @@ test('an address typed in the browser bar', () => {
   assert.equal(browserUrl('file:///etc/passwd'), 'https://www.google.com/search?q=file%3A%2F%2F%2Fetc%2Fpasswd');
   assert.equal(browserUrl(''), 'about:blank');
 });
+
+/** The bridge agy starts, with this environment: the answers to these lines. */
+async function bridge(env: Record<string, string>, lines: unknown[]) {
+  const { spawn } = await import('node:child_process');
+  const child = spawn(process.execPath, [new URL('../src/browser-bridge.ts', import.meta.url).pathname], { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'inherit'] });
+  const out: unknown[] = [];
+  let buf = '';
+  const done = new Promise<void>((resolve) => child.stdout.on('data', (d: Buffer) => {
+    buf += String(d);
+    const parts = buf.split('\n');
+    buf = parts.pop() ?? '';
+    for (const l of parts) if (l.trim()) out.push(JSON.parse(l));
+    if (out.length >= lines.filter((m) => 'id' in rec(m)).length) resolve();
+  }));
+  for (const m of lines) child.stdin.write(`${JSON.stringify(m)}\n`);
+  await done;
+  child.kill();
+  return out.map(rec).sort((a, b) => Number(a.id) - Number(b.id)); // (by id: the answers come as they are ready)
+}
+
+test('the bridge for Antigravity: with Poney\'s address, the conversation\'s browser; without, no tools', async (t) => {
+  const { d, calls } = fakeDriver();
+  const server = await startBrowserServer(d);
+  t.after(() => server.close());
+  const { url, headers } = server.endpoint('conv-agy');
+  const env = { PONEY_BROWSER_URL: url, PONEY_BROWSER_TOKEN: headers.Authorization.replace('Bearer ', '') };
+  const [init, call] = await bridge(env, [
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } },
+    { jsonrpc: '2.0', method: 'notifications/initialized' },
+    { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'browser_navigate', arguments: { url: 'a.dev' } } },
+  ]);
+  assert.equal(rec(rec(init.result).serverInfo).name, 'poney');
+  assert.deepEqual(rec(call.result).content, [{ type: 'text', text: 'navigate ok' }]);
+  assert.deepEqual(calls.at(-1), ['conv-agy', 'navigate', 'a.dev']);
+  const [, listed] = await bridge({ PONEY_BROWSER_URL: '', PONEY_BROWSER_TOKEN: '' }, [
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} },
+    { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+  ]);
+  assert.deepEqual(rec(listed.result).tools, []);
+});
