@@ -1682,4 +1682,9 @@ body.text-mode .bar-side.right { grid-column: 3; }
 .browser-body webview.current { opacity: 1; pointer-events: auto; z-index: 1; }
 .browser-empty { position: absolute; inset: 0; z-index: 2; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; line-height: 1.6; color: var(--muted); background: var(--sheet-solid); }
 .browser-body.has-page .browser-empty { display: none; }
+/* (a page that could not load: Electron shows nothing, so the panel says why) */
+.browser-error { position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 24px; text-align: center; background: var(--sheet-solid); }
+.browser-error[hidden] { display: none; }
+.browser-error-title { margin: 0; font-size: 15px; color: var(--text); }
+.browser-error-detail { margin: 0 0 10px; font-size: 12px; color: var(--muted); font-family: var(--mono, ui-monospace, monospace); word-break: break-all; }
 #browserBtn[aria-pressed="true"] { color: var(--accent-2); }

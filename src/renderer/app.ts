@@ -3047,6 +3047,17 @@ const browserBody = $('browserBody');
 const browserUrlInput = $<HTMLInputElement>('browserUrl');
 const pages = new Map<string, Webview>(); // conversation -> its page (the last used last)
 const ready = new WeakSet<Webview>(); // (its methods answer from its first dom-ready)
+// The last load of a page, when it failed: Electron draws nothing then, not even an error page.
+const failures = new WeakMap<Webview, { url: string; code: number; name: string }>();
+/** What the panel says of a failed load, by Chromium's error code. */
+function failureText(code: number) {
+  if (code === -102 || code === -101 || code === -100) return 'Rien ne répond à cette adresse. Le serveur est-il lancé ?';
+  if (code === -105 || code === -137) return 'Cette adresse est introuvable.';
+  if (code === -106) return 'Pas de connexion Internet.';
+  if (code === -118 || code === -7) return 'Le serveur ne répond pas.';
+  if (code <= -200 && code > -300) return 'Le certificat de ce site n’est pas valide.';
+  return 'La page n’a pas pu s’ouvrir.';
+}
 let browserKey: string | null = null; // the conversation whose page the panel shows
 let parkTimer: ReturnType<typeof setTimeout> | undefined;
 const MAX_PAGES = 8;
@@ -3068,6 +3079,13 @@ function pageOf(key: string): Webview {
   page.addEventListener('dom-ready', () => {
     if (!ready.has(page)) void window.api.browserAttach(key, page.getWebContentsId());
     ready.add(page);
+    if (page === currentPage()) renderBrowserHead();
+  });
+  page.addEventListener('did-start-loading', () => failures.delete(page)); // (before the panel is drawn again)
+  page.addEventListener('did-fail-load', (e) => {
+    const f = rec(e);
+    if (f.isMainFrame !== true || num(f.errorCode) === -3) return; // (-3: cut short by another load)
+    failures.set(page, { url: str(f.validatedURL), code: num(f.errorCode), name: str(f.errorDescription) });
     if (page === currentPage()) renderBrowserHead();
   });
   for (const ev of ['did-navigate', 'did-navigate-in-page', 'page-title-updated', 'did-start-loading', 'did-stop-loading']) {
@@ -3101,6 +3119,13 @@ function renderBrowserHead() {
   $<HTMLButtonElement>('browserExternal').disabled = !/^https?:/.test(url);
   $('browserProgress').classList.toggle('loading', loading);
   browserBody.classList.toggle('has-page', !blank);
+  const failed = page && failures.get(page);
+  const error = $('browserError');
+  error.hidden = !failed;
+  if (failed) {
+    error.querySelector('.browser-error-title')!.textContent = failureText(failed.code);
+    error.querySelector('.browser-error-detail')!.textContent = `${failed.url.replace(/\/$/, '')} · ${failed.name}`;
+  }
   for (const w of pages.values()) w.classList.toggle('current', w === page);
   const btn = $<HTMLButtonElement>('browserBtn');
   btn.setAttribute('aria-pressed', String(browserShown()));
@@ -3135,7 +3160,7 @@ function closeBrowser() {
 
 function loadInPage(page: Webview, input: string) {
   const url = browserUrl(input);
-  if (ready.has(page)) void page.loadURL(url).catch(() => {}); // (a failed load shows its own page)
+  if (ready.has(page)) void page.loadURL(url).catch(() => {}); // (a failed load says so in the panel: did-fail-load)
   else page.setAttribute('src', url);
 }
 
@@ -3148,6 +3173,11 @@ $<HTMLButtonElement>('browserReload').onclick = () => {
   if (!page || !ready.has(page)) return;
   if (page.isLoading()) page.stop();
   else page.reload();
+};
+$<HTMLButtonElement>('browserRetry').onclick = () => {
+  const page = currentPage();
+  const failed = page && failures.get(page);
+  if (page && failed) loadInPage(page, failed.url);
 };
 $<HTMLButtonElement>('browserExternal').onclick = () => void window.api.browserExternal(pageUrl(currentPage()));
 $<HTMLFormElement>('browserForm').onsubmit = (e) => {
