@@ -4442,9 +4442,15 @@ const CATEGORIES = [
 // (the conversation shown stays where it is: its text is a draft once the user leaves it)
 // Two conversations side by side make one card, in the most pressing of their two places.
 const PRIORITY = ['waiting', 'failed', 'busy', 'sleeping', 'done', 'drafts', 'archived'];
-const category = (c: ConversationSummary) => c.draft ? 'drafts' : c.approvals ? 'waiting' : c.sleeping ? 'sleeping' : c.running ? 'busy' : c.failed ? 'failed' : c.unread || c.finished ? 'done' : 'archived';
-let collapsedCategories = new Set<string>();
-try { collapsedCategories = new Set(JSON.parse(localStorage.getItem('collapsedCategories') || '[]') as string[]); } catch {}
+// (read, it stays with the finished ones for a day after its last activity, then is archived)
+const ARCHIVE_AFTER = 24 * 3600_000;
+const category = (c: ConversationSummary) => c.draft ? 'drafts' : c.approvals ? 'waiting' : c.sleeping ? 'sleeping' : c.running ? 'busy' : c.failed ? 'failed'
+  : c.unread || c.finished || Date.now() - c.updatedAt <= ARCHIVE_AFTER ? 'done' : 'archived';
+// (the archived ones folded at each launch; opened, they stay so until Poney quits)
+const collapsedCategories = new Set<string>(['archived']);
+try { localStorage.removeItem('collapsedCategories'); } catch {} // (it was kept across launches)
+// A conversation crosses its day of inactivity with nothing happening: the list is drawn again now and then.
+setInterval(() => { if (!document.hidden) refreshConversations(); }, 5 * 60_000);
 const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() || p;
 
 // ---------- projects: the one whose conversations are listed ----------
@@ -4784,7 +4790,6 @@ async function refreshConversations({ slide = 0 } = {}) {
     if (cat.foldable) {
       li.querySelector<HTMLElement>('.group-head')!.onclick = () => {
         if (collapsedCategories.has(cat.key)) collapsedCategories.delete(cat.key); else collapsedCategories.add(cat.key);
-        try { localStorage.setItem('collapsedCategories', JSON.stringify([...collapsedCategories])); } catch {}
         refreshConversations();
       };
     }

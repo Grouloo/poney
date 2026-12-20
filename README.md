@@ -76,8 +76,9 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
 - **No empty window at launch**: the window shows a splash (the icon, a loading bar) from its first paint until
   the conversations and the files are drawn, then fades it out; after 15 s the splash goes whatever is drawn.
 - **Sidebar by state**: *Brouillons* (typed, not sent), *Erreur* (a turn ended by an error: red outline, and a red
-  pill counting the messages to read), *Terminé* (answers not read yet), *En veille* (waiting for a background task),
-  *Action demandée* (an approval or a question waiting), *En cours* and *Archivées* (foldable). Each card has its
+  pill counting the messages to read), *Terminé* (answers not read yet, or read but active in the last 24 hours), *En veille* (waiting for a background
+  task), *Action demandée* (an approval or a question waiting), *En cours* and *Archivées* (idle for more than 24
+  hours; folded at each launch). Each card has its
   title, project and date, and a pill for what waits (orange for approvals, blue for answers to read). ⇧⌘S folds the
   sidebars.
 - **Several at once**: switching conversation does not stop the one shown; it goes on in the background and comes
