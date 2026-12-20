@@ -1655,3 +1655,31 @@ body.text-mode .deck { width: 270px; }
 .tm-status.error { color: var(--err); }
 #tmModel { max-width: 240px; }
 body.text-mode .bar-side.right { grid-column: 3; }
+
+/* ---------- the browser panel ---------- */
+/* Closed, it is not removed (display: none would unload its pages' layout): it fades out as the other panels do,
+   then is parked at a usual size, transparent, under the window's content. A page hidden (visibility) or off the
+   window draws nothing, and a harness could neither capture it nor wait for it to paint. */
+#browserPanel.hidden { display: flex !important; pointer-events: none; }
+#browserPanel.parked { position: fixed !important; left: 0 !important; top: 0; width: 1100px !important; height: 760px; flex: none; opacity: 0 !important; z-index: -1; transition: none; }
+.browser-head { gap: 2px; padding-left: 8px; }
+.browser-head > button:disabled { opacity: 0.35; cursor: default; }
+.browser-form { flex: 1; min-width: 0; display: flex; margin: 0 4px; }
+.browser-form input {
+  flex: 1; min-width: 0; height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg) 55%, transparent); color: var(--text); font: 12.5px var(--mono);
+}
+.browser-form input:focus { outline: none; border-color: var(--accent-2); }
+.browser-progress { position: relative; height: 2px; flex: none; margin-top: -1px; overflow: hidden; }
+.browser-progress.loading::after {
+  content: ''; position: absolute; top: 0; bottom: 0; left: -40%; width: 40%; background: var(--accent-2);
+  animation: browser-loading 1.1s ease-in-out infinite;
+}
+@keyframes browser-loading { to { left: 100%; } }
+.browser-body { position: relative; overflow: hidden; background: #fff; }
+/* (the pages of the other conversations under the one shown, transparent: still drawn, for their harness) */
+.browser-body webview { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; opacity: 0; pointer-events: none; }
+.browser-body webview.current { opacity: 1; pointer-events: auto; z-index: 1; }
+.browser-empty { position: absolute; inset: 0; z-index: 2; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; line-height: 1.6; color: var(--muted); background: var(--sheet-solid); }
+.browser-body.has-page .browser-empty { display: none; }
+#browserBtn[aria-pressed="true"] { color: var(--accent-2); }

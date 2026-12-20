@@ -245,6 +245,8 @@ export interface Channels {
   'scripts:stop': [[id: number], void];
   'scripts:dismiss': [[id: number], void];
   'scripts:openUrl': [[url: string], void];
+  'browser:attach': [[key: string, id: number], void];
+  'browser:external': [[url: string], void];
   'git:status': [[], GitRepoStatus];
   'git:fileStates': [[], FileStates];
   'git:diff': [[file: string, opts?: { staged?: boolean; oldPath?: string }], { diff: string; truncated: boolean }];

@@ -17,6 +17,7 @@ const PATHS: Record<string, string> = {
   memory: '<path d="M4 2.5h8v11l-4-2.8-4 2.8z"/>',
   image: '<rect x="2" y="3" width="12" height="10" rx="1.5"/><circle cx="5.5" cy="6.3" r="1.1"/><path d="m2.5 11.5 3.2-3 2.3 2 2.2-2.5 3.3 3.5"/>',
   note: '<path d="M8 2.3 14.3 13.2H1.7z"/><path d="M8 6.4v3.1M8 11.3h.01"/>',
+  browser: '<rect x="1.8" y="2.6" width="12.4" height="10.8" rx="2"/><path d="M1.8 5.8h12.4"/><path d="M4 4.2h.01M5.7 4.2h.01"/>',
   tool: '<path d="M10.2 2.3a3.2 3.2 0 0 0-3.7 4.2L2.4 10.6a1.3 1.3 0 0 0 1.9 1.9l4.1-4.1a3.2 3.2 0 0 0 4.2-3.7l-2 2-1.7-.4-.4-1.7z"/>',
 };
 

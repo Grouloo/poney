@@ -430,3 +430,19 @@ test('rewinding without a point to fork from: a new session, told the earlier ex
   assert.equal(a.preamble, null);
   assert.equal(a.checkpoints.at(-1)!.session, undefined); // (going back there: told again, not "nothing before")
 });
+
+test('Claude gets the browser panel of its conversation, its tools allowed and shown as such', async () => {
+  const { a, events, calls } = agent([init, start, ...tool(1, 'b1', 'mcp__poney__browser_navigate', { url: 'localhost:5173' }), stop, result('b1', 'Titre : App'), done]);
+  a.browser = { url: 'http://127.0.0.1:4000/mcp/conv-1', headers: { Authorization: 'Bearer t' } };
+  await a.send('teste la page');
+  const o = calls[0].options;
+  assert.deepEqual(o.mcpServers, { poney: { type: 'http', url: 'http://127.0.0.1:4000/mcp/conv-1', headers: { Authorization: 'Bearer t' } } });
+  assert.deepEqual(o.allowedTools, ['mcp__poney']);
+  const started = events.find((e): e is EventOf<'action_start'> => e.type === 'action_start');
+  assert.deepEqual([started!.tool, started!.args], ['browser', { action: 'navigate', url: 'localhost:5173', detail: 'localhost:5173' }]);
+  assert.deepEqual(toolView('mcp__poney__browser_click', { ref: 3 }, '/project').args, { action: 'click', detail: '[3]' });
+  // (without a window, no browser: nothing is declared)
+  const other = agent([init, done]);
+  await other.a.send('x');
+  assert.equal(other.calls[0].options.mcpServers, undefined);
+});

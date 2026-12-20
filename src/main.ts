@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Notification, ipcMain, dialog, safeStorage, shell, nativeImage, nativeTheme, screen, clipboard } from 'electron';
+import { app, BrowserWindow, Menu, Notification, ipcMain, dialog, safeStorage, shell, nativeImage, nativeTheme, screen, clipboard, session as electronSession } from 'electron';
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,12 +23,16 @@ import { projectFiles } from './agent/codesearch.ts';
 import { credentialEnv, gitClone, type RemoteToken, gitFileStates, gitBranches, gitSwitch, gitCreateBranch, createGithubRepo, findGh, GITHUB_TOKEN_PAGE, gitChangeRemote, githubAccount, gitStatus, gitConnect, gitDiff, gitFetch, gitRemote, gitRemoveRemote, gitSync, readyGh } from './git.ts';
 import { migrateLegacy, rebuildHistory, rebuildForAction, recapOf } from './agent/rebuild.ts';
 import { ScriptRunner, readScripts } from './scripts.ts';
+import { ElectronBrowsers, BROWSER_PARTITION } from './browser.ts';
+import { startBrowserServer, type BrowserServer } from './browser-mcp.ts';
 import { checkTor, torStatus, newCircuits, findTorProxy, requireTor, proxyEnv } from './agent/tor.ts';
 import { errorMessage, isBoolean, isNumber, isRecord, isString, isStringArray, list, parseJson, rec, str } from './unknown.ts';
 import type { AntigravityStatus, AppAlert, Args, Channel, ClaudeAccount, ClaudeUsage, CompletionPiece, Reply, SessionView } from './ipc.ts';
 import type { AgentEvent, ApprovalAnswer, ApprovalRequest, AskDraft, Choice, ConversationFile, ConversationPair, ProjectIcon, Provider, PublicSettings, Settings, ToolArgs, Viewing } from './types.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+// A window hidden behind others still draws: a harness captures the browser panel's page while the user is elsewhere.
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 
 // Apps launched from Finder get a minimal PATH; borrow the login shell's so
 // that python, node (nvm), cargo... are found by the agent's commands.
@@ -277,6 +281,7 @@ class Session {
       this.agent.accountDirs = settings.providers.filter((p) => p.type === 'claude').map((p) => claudeDirOf(p.id) ?? machineClaudeDir());
       if (this.agent.configDir) linkUserSettings(this.agent.configDir); // (what the user added since)
       this.agent.autoSkills = settings.config.autoSkills;
+      this.agent.browser = browserServer?.endpoint(this.key) ?? null; // (the conversation's own page of the browser panel)
     }
   }
 
@@ -1511,6 +1516,14 @@ handle('scripts:processes', [], () => scripts.list());
 handle('scripts:log', [isNumber], (id) => scripts.log(id));
 handle('scripts:stop', [isNumber], (id) => scripts.stop(id));
 handle('scripts:dismiss', [isNumber], (id) => scripts.dismiss(id));
+// The browser panel: one page per conversation, made by the window, driven by the harnesses through MCP.
+const browsers = new ElectronBrowsers({
+  ensure: (key) => send('browser:ensure', key),
+  used: (key, url) => send('browser:used', { key, url }),
+});
+let browserServer: BrowserServer | null = null;
+handle('browser:attach', [isString, isNumber], (key, id) => browsers.attach(key, id));
+handle('browser:external', [isString], (url) => { if (/^https?:\/\//i.test(url)) void shell.openExternal(url); });
 // (a server's address, as its output gave it: on this machine only)
 handle('scripts:openUrl', [isString], (url) => { if (/^https?:\/\/(localhost|127\.0\.0\.1|\[::1?\]|[\w.-]+\.local)(:\d+)?(\/|$)/i.test(url)) void shell.openExternal(url); });
 handle('git:status', [], () => gitStatus(viewCwd()));
@@ -1642,9 +1655,20 @@ function createWindow() {
       preload: path.join(here, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
+      webviewTag: true, // (the browser panel's pages; see will-attach-webview)
     },
   });
   win = window;
+  // A page of the browser panel: in its own partition, without Node, with only Poney's script for the selection.
+  window.webContents.on('will-attach-webview', (e, prefs, params) => {
+    if (params.partition !== BROWSER_PARTITION || !/^(https?:|about:blank)/.test(params.src || 'about:blank')) return e.preventDefault();
+    prefs.preload = path.join(here, 'browser-preload.cjs');
+    prefs.nodeIntegration = false;
+    prefs.nodeIntegrationInSubFrames = false;
+    prefs.contextIsolation = true;
+    prefs.sandbox = true;
+    prefs.backgroundThrottling = false; // (a harness drives it while the panel is closed)
+  });
   window.loadFile(path.join(here, 'renderer', 'index.html'));
   window.once('ready-to-show', () => window.show());
   // (a page slower than that is shown all the same, as it draws)
@@ -1680,6 +1704,21 @@ function createWindow() {
     return { action: 'deny' };
   });
   return window;
+}
+
+/** The browser panel's pages: no permission given to the sites (camera, notifications…), new windows opened in place. */
+function setupBrowserPartition() {
+  const ses = electronSession.fromPartition(BROWSER_PARTITION);
+  ses.setPermissionRequestHandler((_wc, permission, done) => done(permission === 'fullscreen' || permission === 'clipboard-sanitized-write'));
+  ses.setPermissionCheckHandler((_wc, permission) => permission === 'fullscreen' || permission === 'clipboard-sanitized-write');
+  app.on('web-contents-created', (_, wc) => {
+    if (wc.getType() !== 'webview') return;
+    wc.on('will-navigate', (e, url) => { if (!/^(https?|about|data|blob):/i.test(url)) e.preventDefault(); }); // (no file:// from a page)
+    wc.setWindowOpenHandler(({ url }) => {
+      if (/^https?:/i.test(url)) void wc.loadURL(url);
+      return { action: 'deny' };
+    });
+  });
 }
 
 /** Electron's default menus, plus the settings and the renaming; ⌘R is the renaming, not a reload. */
@@ -1738,6 +1777,12 @@ app.whenReady().then(() => {
   nativeTheme.themeSource = settings.config.theme;
   store = new ConversationStore(path.join(app.getPath('userData'), 'conversations'));
   pruneOffProject();
+  setupBrowserPartition();
+  startBrowserServer(browsers).then((server) => {
+    browserServer = server;
+    // (to drive it from a test instance: PONEY_BROWSER_DEBUG=1 prints the address and token of a conversation "<key>")
+    if (process.env.PONEY_BROWSER_DEBUG) console.log('browser-mcp', JSON.stringify(server.endpoint('<key>')));
+  }, (e) => logError('browser server', e));
   createWindow();
   app.on('activate', () => BrowserWindow.getAllWindows().length === 0 && createWindow());
 });

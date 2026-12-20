@@ -144,8 +144,20 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
 - **Scripts**, the third section of the files card (⇧⌘X): the scripts of the project's `package.json`, run with its
   package manager (found by its lockfile). Each is a task (it ends by itself) or a server (`dev`, `serve`, `start`,
   `watch`… : it runs until stopped). The lower half lists the processes started, from any project: state, exit code,
-  the server's address (opens in the browser), their output on a click, and a button to stop them (the whole process
+  the server's address (opens in Poney's browser panel, ⌥ click in the system's), their output on a click, and a button to stop them (the whole process
   group: SIGTERM, then SIGKILL). They are stopped when Poney quits (`src/scripts.ts`).
+- **Browser panel** (the globe at the top right, or ⇧⌘B): a web browser in the side panel, one page per
+  conversation, which follows it like its other panels. Address bar (a search when it is not an address), back,
+  forward, reload, and a button for the system's browser. Select a passage of a page: "❝ Citer" puts it in the input
+  as a quote, under a link to the page. Cookies and logins are kept (partition `persist:browser`); sites get no
+  permission (camera, notifications…), new windows open in place.
+- **The harnesses test in it**: Claude gets ten tools (`mcp__poney__browser_navigate`, `_snapshot`, `_click`,
+  `_type`, `_press`, `_scroll`, `_screenshot`, `_evaluate`, `_console`, `_wait`) from a small MCP server on
+  127.0.0.1 with a token, one address per conversation, so each drives its own page; they need no approval, and the
+  panel opens when its conversation is shown with no other panel open. Clicks and keys are real input events. A
+  closed panel is parked transparent under the window, still drawn, so a page can be captured while the user is
+  elsewhere (and Chromium is told not to stop drawing a hidden window). Antigravity does not get it yet: agy reads
+  MCP servers only from its global configuration (`src/browser.ts`, `src/browser-mcp.ts`).
 
 ### The input
 

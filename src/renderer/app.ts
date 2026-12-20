@@ -16,12 +16,13 @@ import { wordDiff, type Piece } from './word-diff.ts';
 import DOMPurify from '../../node_modules/dompurify/dist/purify.es.mjs';
 import type { Api } from '../preload.cts';
 import { isGithub, repoName } from '../remote-url.ts';
+import { browserUrl } from '../browser-url.ts';
 import type { RemotesStatus } from '../ipc.ts';
 import type { AntigravityStatus, AppAlert, Attached, ClaudeAccount, ClaudeStatus, FileStates, ListedSkill, ModelGroup, OpeningApps, SessionApproval, SessionEvent, SessionView, SystemPromptView } from '../ipc.ts';
 import type { TorStatus } from '../agent/tor.ts';
 import type { GitFile, GitRepoStatus } from '../git.ts';
 import type { ViewedFile } from '../files.ts';
-import { errorMessage, isRecord, isStringArray, num, str } from '../unknown.ts';
+import { errorMessage, isRecord, isStringArray, list, num, rec, str } from '../unknown.ts';
 import type { AgentEvent, Choice, ContextStats, ConversationPair, Viewing, ConversationSummary, Effort, EngineName, EventOf, PlanTask, ProjectIcon, Provider, ProviderType, PublicSettings, AskDraft, Question, QuestionAnswer, ToolArgs, TriageItem, TurnStats, ProjectScript, ProjectScripts, ScriptProcess } from '../types.ts';
 
 declare global {
@@ -2481,6 +2482,7 @@ quoteBtn.title = 'Citer ce passage dans votre message';
 document.body.appendChild(quoteBtn);
 let quoteRange: Range | null = null;
 let quoteFile = false; // (the passage is of the file in the viewer)
+let quoteFromPage: { text: string; from: string; key: string | null } | null = null; // (a passage of a page of the browser panel)
 
 /** The selected text; formulas give back their LaTeX source instead of their rendering. */
 function selectionText(range: Range) {
@@ -2502,30 +2504,51 @@ function selectionText(range: Range) {
 function hideQuoteBtn() {
   quoteBtn.classList.add('hidden');
   quoteRange = null;
+  quoteFromPage = null;
 }
 
 /** The "Citer" button under a selection of the conversation or of the viewer. */
 function showQuoteBtn(range: Range, file: boolean) {
-  quoteRange = range.cloneRange();
-  quoteFile = file;
   const rects = range.getClientRects();
   const r = rects[rects.length - 1] || range.getBoundingClientRect();
+  showQuoteAt(r.right, r.bottom);
+  quoteRange = range.cloneRange();
+  quoteFile = file;
+}
+
+/** The button under a point (the end of a selection); `page`: the passage, when it is of a page of the browser. */
+function showQuoteAt(x: number, y: number, page: typeof quoteFromPage = null) {
+  quoteRange = null;
+  quoteFromPage = page;
   quoteBtn.classList.remove('hidden');
   const w = quoteBtn.offsetWidth;
-  quoteBtn.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w / 2))}px`;
-  quoteBtn.style.top = `${Math.min(window.innerHeight - 40, r.bottom + 6)}px`;
+  quoteBtn.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, x - w / 2))}px`;
+  quoteBtn.style.top = `${Math.min(window.innerHeight - 40, y + 6)}px`;
 }
 
 document.addEventListener('mousedown', (e) => { if (e.target !== quoteBtn) hideQuoteBtn(); });
 for (const p of panes) p.transcript.addEventListener('scroll', hideQuoteBtn);
 quoteBtn.addEventListener('mousedown', (e) => e.preventDefault()); // keep the selection
-quoteBtn.onclick = () => quoteRange && (quoteFile ? quoteViewer(quoteRange) : quote(quoteRange));
+quoteBtn.onclick = () => {
+  if (quoteFromPage) {
+    const { text, from, key } = quoteFromPage;
+    const p = shownPanes().find((x) => sessionOf(x) === key) ?? focused; // (the conversation the page is of)
+    focusPane(p);
+    return inPane(p, () => quoteText(text, from));
+  }
+  if (quoteRange) quoteFile ? quoteViewer(quoteRange) : quote(quoteRange);
+};
 
 /** The passage (a range of the conversation) goes into the input, as a quote; `from`: the file it comes from, first. */
 function quote(range: Range, from = '') {
   const text = selectionText(range);
-  hideQuoteBtn();
   window.getSelection()?.removeAllRanges();
+  quoteText(text, from);
+}
+
+/** A text into the input, as a quote, after what is typed; `from` (where it comes from) on its first line. */
+function quoteText(text: string, from = '') {
+  hideQuoteBtn();
   if (!text) return;
   const quote = [...(from ? [from] : []), ...text.split('\n')].map((l) => `> ${l}`.trimEnd()).join('\n');
   const cur = input.value;
@@ -2625,11 +2648,17 @@ function stopRunTimer() {
 }
 
 // ---------- rendering agent events ----------
+/** What a harness does in the browser panel, as its card says it. */
+const BROWSER_ACTIONS: Record<string, string> = {
+  navigate: 'Ouvrir', snapshot: 'Lire la page', click: 'Cliquer', type: 'Saisir', press: 'Touches', scroll: 'Défiler',
+  screenshot: 'Capture d’écran', evaluate: 'Script', console: 'Console', wait: 'Attendre',
+};
 function summarize(tool: string, args: ToolArgs = {}) {
   switch (tool) {
     case 'run': return args.command || '';
     case 'web_search': return args.query || '';
     case 'fetch': return args.url || '';
+    case 'browser': return `${BROWSER_ACTIONS[args.action ?? ''] ?? args.action ?? ''} ${args.detail ?? ''}`.trim();
     case 'search': return `${args.query || args.pattern || ''}  ${args.path && args.path !== '.' ? `in ${args.path}` : ''}`;
     case 'read': return `${args.path || ''}${args.start ? `:${args.start}-${args.end || ''}` : ''}`;
     case 'recall': return args.query || '';
@@ -2708,7 +2737,7 @@ function setThinking(el: HTMLElement, summary: string, text: string) {
   el.querySelector<HTMLElement>('.thinking-text')!.textContent = text;
 }
 
-const TOOL_LABEL: Record<string, string> = { list: 'Lister', read: 'Lire', search: 'Chercher', write: 'Écrire', edit: 'Modifier', run: 'Exécuter', web_search: 'Web', fetch: 'Page web', agent: 'Sous-agent', plan: 'Plan', remember: 'Mémoriser', forget: 'Oublier', recall: 'Retrouver', ask: 'Questions', image: 'Image' };
+const TOOL_LABEL: Record<string, string> = { list: 'Lister', read: 'Lire', search: 'Chercher', write: 'Écrire', edit: 'Modifier', run: 'Exécuter', web_search: 'Web', fetch: 'Page web', agent: 'Sous-agent', plan: 'Plan', remember: 'Mémoriser', forget: 'Oublier', recall: 'Retrouver', ask: 'Questions', image: 'Image', browser: 'Navigateur' };
 
 function renderDiff(diff: string) {
   const lines = diff.split('\n');
@@ -2974,6 +3003,172 @@ function closeLivePanel() {
   $('livePanelBody').replaceChildren();
 }
 $<HTMLButtonElement>('livePanelClose').onclick = closeLivePanel;
+
+// ---------- the browser panel: each conversation's own page, which its harness can drive too ----------
+/** The <webview> element's methods used here (Electron's tag; its type is not in the window's). */
+interface Webview extends HTMLElement {
+  getURL(): string;
+  getTitle(): string;
+  isLoading(): boolean;
+  canGoBack(): boolean;
+  canGoForward(): boolean;
+  goBack(): void;
+  goForward(): void;
+  reload(): void;
+  stop(): void;
+  loadURL(url: string): Promise<void>;
+  getWebContentsId(): number;
+}
+const browserPanel = $('browserPanel');
+const browserBody = $('browserBody');
+const browserUrlInput = $<HTMLInputElement>('browserUrl');
+const pages = new Map<string, Webview>(); // conversation -> its page (the last used last)
+const ready = new WeakSet<Webview>(); // (its methods answer from its first dom-ready)
+let browserKey: string | null = null; // the conversation whose page the panel shows
+let parkTimer: ReturnType<typeof setTimeout> | undefined;
+const MAX_PAGES = 8;
+const browserShown = () => !browserPanel.classList.contains('hidden');
+const currentPage = () => (browserKey === null ? undefined : pages.get(browserKey));
+const pageUrl = (w: Webview | undefined) => (w && ready.has(w) ? w.getURL() : w?.getAttribute('src') ?? '');
+
+/** The conversation's page, made if it has none (the main process is told its id, for the harness). */
+function pageOf(key: string): Webview {
+  const had = pages.get(key);
+  if (had) {
+    pages.delete(key);
+    pages.set(key, had);
+    return had;
+  }
+  const page = document.createElement('webview') as Webview;
+  page.setAttribute('partition', 'persist:browser');
+  page.setAttribute('src', 'about:blank');
+  page.addEventListener('dom-ready', () => {
+    if (!ready.has(page)) void window.api.browserAttach(key, page.getWebContentsId());
+    ready.add(page);
+    if (page === currentPage()) renderBrowserHead();
+  });
+  for (const ev of ['did-navigate', 'did-navigate-in-page', 'page-title-updated', 'did-start-loading', 'did-stop-loading']) {
+    page.addEventListener(ev, () => { if (page === currentPage()) renderBrowserHead(); });
+  }
+  page.addEventListener('ipc-message', (e) => onPageMessage(page, e));
+  browserBody.appendChild(page);
+  pages.set(key, page);
+  for (const [k, old] of pages) { // (too many: the least used go, never the one shown)
+    if (pages.size <= MAX_PAGES) break;
+    if (old === currentPage() || old === page) continue;
+    old.remove();
+    pages.delete(k);
+  }
+  return page;
+}
+
+function renderBrowserHead() {
+  const page = currentPage();
+  const url = pageUrl(page);
+  const blank = !url || url === 'about:blank';
+  if (document.activeElement !== browserUrlInput) browserUrlInput.value = blank ? '' : url;
+  const live = Boolean(page && ready.has(page));
+  $<HTMLButtonElement>('browserBack').disabled = !live || !page!.canGoBack();
+  $<HTMLButtonElement>('browserForward').disabled = !live || !page!.canGoForward();
+  const loading = live && page!.isLoading() && !blank;
+  const reload = $<HTMLButtonElement>('browserReload');
+  reload.textContent = loading ? '✕' : '↻';
+  reload.dataset.tip = loading ? 'Arrêter' : 'Recharger';
+  reload.disabled = blank;
+  $<HTMLButtonElement>('browserExternal').disabled = !/^https?:/.test(url);
+  $('browserProgress').classList.toggle('loading', loading);
+  browserBody.classList.toggle('has-page', !blank);
+  for (const w of pages.values()) w.classList.toggle('current', w === page);
+  const btn = $<HTMLButtonElement>('browserBtn');
+  btn.setAttribute('aria-pressed', String(browserShown()));
+  btn.dataset.tip = `${browserShown() ? 'Fermer' : 'Ouvrir'} le navigateur (${shortcutText(SHORTCUTS.showBrowser)})`;
+}
+
+/** Opens the panel on the page of a conversation (the one worked in by default), at an address if one is given. */
+function openBrowser({ url, key = sessionOf(focused) ?? '' }: { url?: string; key?: string } = {}) {
+  if (!key) return;
+  closeViewer();
+  if (!$('viewer').classList.contains('hidden')) return; // (a file being edited stays: the user said so)
+  closeAgentPanel();
+  closeDiffPanel();
+  if (liveBubble) closeLivePanel();
+  browserKey = key;
+  const page = pageOf(key);
+  clearTimeout(parkTimer);
+  browserPanel.classList.remove('parked', 'hidden');
+  if (url) loadInPage(page, url);
+  renderBrowserHead();
+  if (!url && (!pageUrl(page) || pageUrl(page) === 'about:blank')) setTimeout(() => browserUrlInput.focus(), 60);
+}
+
+function closeBrowser() {
+  if (!browserShown()) return;
+  if (quoteFromPage) hideQuoteBtn();
+  browserPanel.classList.add('hidden');
+  clearTimeout(parkTimer);
+  parkTimer = setTimeout(() => browserPanel.classList.add('parked'), 300); // (after it faded out)
+  renderBrowserHead();
+}
+
+function loadInPage(page: Webview, input: string) {
+  const url = browserUrl(input);
+  if (ready.has(page)) void page.loadURL(url).catch(() => {}); // (a failed load shows its own page)
+  else page.setAttribute('src', url);
+}
+
+$<HTMLButtonElement>('browserBtn').onclick = () => (browserShown() ? closeBrowser() : openBrowser());
+$<HTMLButtonElement>('browserClose').onclick = closeBrowser;
+$<HTMLButtonElement>('browserBack').onclick = () => currentPage()?.goBack();
+$<HTMLButtonElement>('browserForward').onclick = () => currentPage()?.goForward();
+$<HTMLButtonElement>('browserReload').onclick = () => {
+  const page = currentPage();
+  if (!page || !ready.has(page)) return;
+  if (page.isLoading()) page.stop();
+  else page.reload();
+};
+$<HTMLButtonElement>('browserExternal').onclick = () => void window.api.browserExternal(pageUrl(currentPage()));
+$<HTMLFormElement>('browserForm').onsubmit = (e) => {
+  e.preventDefault();
+  const page = currentPage();
+  if (!page || !browserUrlInput.value.trim()) return;
+  loadInPage(page, browserUrlInput.value);
+  browserUrlInput.blur();
+  page.focus();
+};
+browserUrlInput.addEventListener('focus', () => browserUrlInput.select());
+browserUrlInput.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  e.stopPropagation();
+  browserUrlInput.blur();
+  renderBrowserHead();
+});
+// Another side panel opening: the browser makes room for it (one side panel at a time).
+const browserMakesRoom = new MutationObserver(() => {
+  if (browserShown() && ['viewer', 'agentPanel', 'diffPanel', 'livePanel'].some((id) => !$(id).classList.contains('hidden'))) closeBrowser();
+});
+for (const id of ['viewer', 'agentPanel', 'diffPanel', 'livePanel']) browserMakesRoom.observe($(id), { attributes: true, attributeFilter: ['class'] });
+
+// A harness needs its conversation's page (made here, parked if the panel is closed), or moved it.
+window.api.onBrowserEnsure((key) => void pageOf(key));
+window.api.onBrowserUsed(({ key }) => {
+  if (browserShown() && browserKey === key) return renderBrowserHead();
+  // (its conversation in view, and no other panel open: the user sees it work)
+  const inView = shownPanes().some((p) => sessionOf(p) === key);
+  const panelOpen = browserShown() || ['viewer', 'agentPanel', 'diffPanel', 'livePanel'].some((id) => !$(id).classList.contains('hidden'));
+  if (inView && !panelOpen) openBrowser({ key });
+});
+
+// A selection in a page: the "Citer" button under it; the passage goes to its conversation's input, its page first.
+function onPageMessage(page: Webview, e: Event) {
+  const { channel, args } = rec(e);
+  if (channel !== 'selection') return;
+  const sel = rec(list(args)[0]);
+  const text = str(sel.text).trim();
+  if (!text || page !== currentPage() || !browserShown()) return void (quoteFromPage && hideQuoteBtn());
+  const box = page.getBoundingClientRect();
+  const title = str(sel.title).replace(/[[\]]/g, '').trim() || str(sel.url);
+  showQuoteAt(box.left + num(sel.right), box.top + num(sel.bottom), { text, from: `[${title}](${str(sel.url)})`, key: browserKey });
+}
 
 /** Draws the panel: the content being written, or the file with the block found and the new text. */
 function renderLivePanel(first = false) {
@@ -3663,6 +3858,7 @@ const SHORTCUTS: Record<string, Shortcut> = {
   showFiles: { keys: ['f'], shift: true },
   showGit: { keys: ['g'], shift: true },
   showScripts: { keys: ['x'], shift: true },
+  showBrowser: { keys: ['b'], shift: true },
   toggleSidebar: { keys: ['s'], shift: true },
 };
 const shortcutText = ({ keys: [k], shift }: Shortcut) => MAC ? `${shift ? '⇧' : ''}⌘${k.toUpperCase()}` : `Ctrl+${shift ? 'Maj+' : ''}${k.toUpperCase()}`;
@@ -3684,6 +3880,7 @@ const projectActions: Record<string, (key: string) => unknown> = {
   showFiles: () => showSection('files'),
   showGit: () => showSection('git'),
   showScripts: () => showSection('scripts'),
+  showBrowser: () => (browserShown() ? closeBrowser() : openBrowser()),
   toggleSidebar: () => document.body.classList.toggle('no-sidebar'),
 };
 
@@ -4839,7 +5036,8 @@ function showSession(view: SessionView) {
 type KeptPanel =
   | { kind: 'files'; tabs: string[]; shown: string; scroll: number }
   | { kind: 'agent'; id: number }
-  | { kind: 'diff'; file: Pick<GitFile, 'path' | 'oldPath'>; staged: boolean };
+  | { kind: 'diff'; file: Pick<GitFile, 'path' | 'oldPath'>; staged: boolean }
+  | { kind: 'browser' };
 const keptPanels = new Map<string, KeptPanel>();
 /** The panel of the conversation left: kept, then closed. False: a file being edited stays (the user said so). */
 function leavePanel(): boolean {
@@ -4847,7 +5045,7 @@ function leavePanel(): boolean {
   const key = sessionOf(pane);
   if (!leaveEditor(null)) return false;
   const viewerShown = !$('viewer').classList.contains('hidden') && openPath;
-  const kept: KeptPanel | null = viewerShown ? { kind: 'files', tabs: viewerTabs.map((t) => t.path), shown: openPath!, scroll: $('viewerBody').scrollTop }
+  const kept: KeptPanel | null = browserShown() ? { kind: 'browser' } : viewerShown ? { kind: 'files', tabs: viewerTabs.map((t) => t.path), shown: openPath!, scroll: $('viewerBody').scrollTop }
     : shownAgent() !== null ? { kind: 'agent', id: shownAgent()! }
       : diffFile ? { kind: 'diff', file: { path: diffFile.path, oldPath: diffFile.oldPath }, staged: diffFile.staged }
         : null;
@@ -4859,6 +5057,7 @@ function leavePanel(): boolean {
   closeAgentPanel();
   closeDiffPanel();
   if (liveBubble) closeLivePanel();
+  closeBrowser();
   return true;
 }
 /** The panel the conversation shown had when it was left. */
@@ -4866,6 +5065,7 @@ async function restorePanel(key: string | null) {
   const kept = !split && key ? keptPanels.get(key) : undefined;
   if (!kept) return;
   if (kept.kind === 'agent') return openAgentPanel(kept.id);
+  if (kept.kind === 'browser') return openBrowser({ key: key! });
   if (kept.kind === 'diff') return openDiff({ ...kept.file, status: '' }, kept.staged);
   for (const path of kept.tabs) await openFile(path, { tab: true });
   if (openPath !== kept.shown) await openFile(kept.shown);
@@ -5233,7 +5433,7 @@ chats.addEventListener('drop', (e) => {
 
 // The side panels, in a split view: over one pane, the one not focused when they open, the
 // one of the project of the file they show, or the one they were dragged over (by their head).
-const SIDE_PANELS = ['viewer', 'agentPanel', 'diffPanel', 'livePanel'].map((id) => $(id));
+const SIDE_PANELS = ['viewer', 'agentPanel', 'diffPanel', 'livePanel', 'browserPanel'].map((id) => $(id));
 const layout = document.querySelector<HTMLElement>('.layout')!;
 function placePanels() {
   if (!split) return;
@@ -5809,8 +6009,8 @@ function procRow(p: ScriptProcess) {
   if (p.url) {
     const url = node.querySelector<HTMLButtonElement>('.proc-url')!;
     url.textContent = p.url.replace(/^https?:\/\//, '').replace(/\/$/, '');
-    url.dataset.tip = `Ouvrir ${p.url} dans le navigateur`;
-    url.onclick = (e) => { e.stopPropagation(); void window.api.openScriptUrl(p.url!); };
+    url.dataset.tip = `Ouvrir ${p.url} dans le navigateur de Poney (⌥ clic : celui du système)`;
+    url.onclick = (e) => { e.stopPropagation(); if (e.altKey) void window.api.openScriptUrl(p.url!); else openBrowser({ url: p.url! }); };
   }
   const act = node.querySelector<HTMLButtonElement>('.script-act')!;
   const live = isLive(p);
