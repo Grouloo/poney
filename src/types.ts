@@ -14,6 +14,7 @@ export type ChatFont = 'seravek' | 'system';
 
 export interface Config {
   autoSkills: boolean;
+  agyBrowser: boolean; // Poney's browser given to Antigravity (a server in agy's global MCP configuration)
   theme: Theme;
   provider: string;
   baseUrl: string;
@@ -508,6 +509,45 @@ export interface ChatOptions {
   lease?: Lease | null;
   extra?: Record<string, unknown>;
   prompt?: string;
+  /** A plain completion of `prompt`: the text goes on as it is, no chat template, no reasoning split. */
+  completion?: boolean;
+  /** For a completion: the text after the place written, for a model that can fill a gap (else ignored). */
+  suffix?: string;
+  /** For a completion: where to stop (a plain completion only). */
+  stop?: string[];
 }
 
 export type StreamChat = (opts: ChatOptions) => AsyncIterable<ModelChunk>;
+
+// ---------- the scripts of a project (package.json) and the processes they started ----------
+/** A task ends by itself (build, test); a server runs until it is stopped (dev, start, watch). */
+export type ScriptKind = 'task' | 'server';
+
+export interface ProjectScript {
+  name: string;
+  command: string;
+  kind: ScriptKind;
+}
+
+/** The scripts of the project shown: none without a package.json; how they are run (npm, pnpm, yarn, bun). */
+export interface ProjectScripts {
+  dir: string;
+  found: boolean;
+  manager: string;
+  scripts: ProjectScript[];
+  error?: string;
+}
+
+/** A process started from a script, in any project: running, or finished (until it is dismissed). */
+export interface ScriptProcess {
+  id: number;
+  dir: string;
+  name: string;
+  command: string;
+  kind: ScriptKind;
+  state: 'running' | 'stopping' | 'done' | 'failed' | 'stopped';
+  code: number | null;
+  startedAt: number;
+  endedAt: number | null;
+  url: string | null; // (a server's address, as its output says it)
+}

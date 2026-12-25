@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ClaudeAgent, toolView, claudeModels, claudeUsage, claudeLoggedIn, claudeError, claudeEnv, claudeAuth, linkUserSettings, bringSession } from '../src/agent/claude.ts';
 import type { ClaudeQuery, ClaudeRun } from '../src/agent/claude.ts';
+import { rec, str } from '../src/unknown.ts';
 import type { AgentEvent, ApprovalAnswer, ApprovalRequest, Approve, EventOf } from '../src/types.ts';
 
 type Params = { prompt: string; options: NonNullable<Parameters<ClaudeRun>[0]['options']> };
@@ -83,6 +84,43 @@ test('a permission is the question of the interface, on the card of the tool', a
   assert.ok(asked!.claude);
   assert.deepEqual(answer, { behavior: 'deny', message: 'pas ça' });
   assert.equal((events.find((e) => e.type === 'action_end'))!.ok, false);
+});
+
+test('Claude\'s questions are Poney\'s questionnaire, its answers given back as the tool takes them', async () => {
+  const input = { questions: [
+    { question: 'Quelle base  de données ?', header: 'Base', multiSelect: false, options: [{ label: 'PostgreSQL', description: 'serveur' }, { label: 'SQLite', description: 'fichier' }] },
+    { question: 'Quelles options ?', header: 'Options', multiSelect: true, options: [{ label: 'Export', description: '' }, { label: 'Import', description: '' }] },
+  ] };
+  let asked = null as ApprovalRequest | null;
+  const approve = async (req: ApprovalRequest) => { asked = req; return { ok: true, answers: [{ choices: ['SQLite'], other: '' }, { choices: ['Export', 'Import'], other: 'et un CSV' }] }; };
+  let answer;
+  const { a, events, calls } = agent(async (params) => {
+    answer = await params.options.canUseTool!('AskUserQuestion', input, { toolUseID: 'q1', requestId: 'r1', signal: new AbortController().signal });
+    return [result('q1', 'answered'), done];
+  }, { approve });
+  await a.send('go');
+  assert.ok(!calls[0].options.disallowedTools?.includes('AskUserQuestion'));
+  const card = events.find((e): e is EventOf<'action_start'> => e.type === 'action_start')!;
+  assert.equal(card.tool, 'ask');
+  assert.equal(card.args?.body, '? Quelle base de données ? @single\n- PostgreSQL\n- SQLite\n? Quelles options ?\n- Export\n- Import');
+  assert.equal(asked!.tool, 'ask');
+  assert.deepEqual(asked!.questions!.map((q) => q.multiple), [false, true]);
+  assert.deepEqual(answer, { behavior: 'allow', updatedInput: { ...input, answers: { 'Quelle base  de données ?': 'SQLite', 'Quelles options ?': 'Export, Import, et un CSV' } } });
+  const ends = events.filter((e): e is EventOf<'action_end'> => e.type === 'action_end');
+  assert.equal(ends.length, 1); // (the tool's own result is not said again)
+  assert.ok(ends[0].ok);
+  assert.deepEqual(ends[0].meta?.answers, [{ choices: ['SQLite'], other: '' }, { choices: ['Export', 'Import'], other: 'et un CSV' }]);
+});
+
+test('a questionnaire closed without answers: Claude is told so, and goes on', async () => {
+  let answer;
+  const { a } = agent(async (params) => {
+    answer = await params.options.canUseTool!('AskUserQuestion', { questions: [{ question: 'Laquelle ?', header: 'X', multiSelect: false, options: [{ label: 'A', description: '' }, { label: 'B', description: '' }] }] }, { toolUseID: 'q1', requestId: 'r1', signal: new AbortController().signal });
+    return [done];
+  }, { approve: async () => false });
+  await a.send('go');
+  assert.equal(rec(answer).behavior, 'deny');
+  assert.match(str(rec(answer).message), /closed the questionnaire/);
 });
 
 test('the work of a sub-agent goes inside its card', async () => {
@@ -391,4 +429,20 @@ test('rewinding without a point to fork from: a new session, told the earlier ex
   assert.equal(calls[1].options.resume, undefined);
   assert.equal(a.preamble, null);
   assert.equal(a.checkpoints.at(-1)!.session, undefined); // (going back there: told again, not "nothing before")
+});
+
+test('Claude gets the browser panel of its conversation, its tools allowed and shown as such', async () => {
+  const { a, events, calls } = agent([init, start, ...tool(1, 'b1', 'mcp__poney__browser_navigate', { url: 'localhost:5173' }), stop, result('b1', 'Titre : App'), done]);
+  a.browser = { url: 'http://127.0.0.1:4000/mcp/conv-1', headers: { Authorization: 'Bearer t' } };
+  await a.send('teste la page');
+  const o = calls[0].options;
+  assert.deepEqual(o.mcpServers, { poney: { type: 'http', url: 'http://127.0.0.1:4000/mcp/conv-1', headers: { Authorization: 'Bearer t' } } });
+  assert.deepEqual(o.allowedTools, ['mcp__poney']);
+  const started = events.find((e): e is EventOf<'action_start'> => e.type === 'action_start');
+  assert.deepEqual([started!.tool, started!.args], ['browser', { action: 'navigate', url: 'localhost:5173', detail: 'localhost:5173' }]);
+  assert.deepEqual(toolView('mcp__poney__browser_click', { ref: 3 }, '/project').args, { action: 'click', detail: '[3]' });
+  // (without a window, no browser: nothing is declared)
+  const other = agent([init, done]);
+  await other.a.send('x');
+  assert.equal(other.calls[0].options.mcpServers, undefined);
 });

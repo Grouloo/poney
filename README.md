@@ -73,9 +73,12 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
 
 ### Conversations
 
+- **No empty window at launch**: the window shows a splash (the icon, a loading bar) from its first paint until
+  the conversations and the files are drawn, then fades it out; after 15 s the splash goes whatever is drawn.
 - **Sidebar by state**: *Brouillons* (typed, not sent), *Erreur* (a turn ended by an error: red outline, and a red
-  pill counting the messages to read), *Terminé* (answers not read yet), *En veille* (waiting for a background task),
-  *Action demandée* (an approval or a question waiting), *En cours* and *Archivées* (foldable). Each card has its
+  pill counting the messages to read), *Terminé* (answers not read yet, or read but active in the last 24 hours), *En veille* (waiting for a background
+  task), *Action demandée* (an approval or a question waiting), *En cours* and *Archivées* (idle for more than 24
+  hours; folded at each launch). Each card has its
   title, project and date, and a pill for what waits (orange for approvals, blue for answers to read). ⇧⌘S folds the
   sidebars.
 - **Several at once**: switching conversation does not stop the one shown; it goes on in the background and comes
@@ -94,6 +97,14 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
 - **Resume from here** (on hover over an action): back to just after the message that asked for it, the action runs
   again with the rest of its batch, and the agent goes on. A turn ended by an error offers "Reprendre".
 - **Quote a passage**: select text, "❝ Citer" adds it to the input as a quote (formulas as their LaTeX source).
+- **Links in answers**: a web link opens in the browser; a link to a file (relative, absolute or `file://`) opens it
+  in the side panel, in a tab of its own. Lines after it (`a.ts:12`, `a.ts:12-20`, `#L12-L20`) are brought into
+  view and stay highlighted in its tab; hovering such a link shows the passage in a floating bubble (40 lines at most), which stays while hovered,
+  scrolls, and opens the file there on a click. A file outside the project is shown read-only, marked "hors du projet". While an answer is
+  written, a link is shown only once whole: the text does not jump when it becomes one.
+- **Copy or save an answer**: under the last answer of each turn, one button copies its Markdown, another saves it
+  as a `.md` file (Downloads by default, named after the conversation).
+- **Search a selection on Google**: right click on selected text (in the conversation, the panel or the input), "Rechercher … sur Google" opens the search in the browser.
 - **Notifications** when a conversation finishes, fails or asks for something: from the system when Poney is not in
   front, a tooltip in the window when the conversation is in the background.
 
@@ -119,6 +130,10 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
   its edge behind, a two-finger swipe, or ⇧⌘E). It updates when the agent writes, and colors names by their Git state.
   Files dragged from the Finder move into the project or the folder dropped on; files of the tree move by dragging.
   Right click: a new file, a new folder, the folder in the Finder.
+- **Side panel's width**: its left edge drags to widen or narrow it (the conversation keeps its minimum width; a
+  double click goes back to the default); the width is kept for every panel. In a split view the panel covers a pane.
+- **Each conversation its own side panel**: what it showed (its files in their tabs, a sub-agent, a diff) leaves with
+  it, and comes back when it is shown again; a new conversation starts without one. Not in a split view.
 - **Viewer**: syntax highlighting, images, Markdown formatted (with a "Code" button for the source); paths in the
   agent's actions are clickable. Text files can be edited there and saved.
 - **Git**, the second section of the files card (⇧⌘G, ⇧⌘F back to the files): "Synchroniser" (fast-forward only; a
@@ -127,6 +142,28 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
   shown, through Tor when commands are.
 - **Remote tokens** (Réglages › Dépôts distants), one per address, encrypted by the system, given to Git through a
   credential helper. **Add from a remote repository** clones into a new project.
+- **Scripts**, the third section of the files card (⇧⌘X): the scripts of the project's `package.json`, run with its
+  package manager (found by its lockfile). Each is a task (it ends by itself) or a server (`dev`, `serve`, `start`,
+  `watch`… : it runs until stopped). The lower half lists the processes started, from any project: state, exit code,
+  the server's address (opens in Poney's browser panel, ⌥ click in the system's), their output on a click, and a button to stop them (the whole process
+  group: SIGTERM, then SIGKILL). They are stopped when Poney quits (`src/scripts.ts`).
+- **Browser panel** (the globe at the top right, or ⇧⌘B): a web browser in the side panel, one page per
+  conversation, which follows it like its other panels. Address bar (a search when it is not an address), back,
+  forward, reload, and a button for the system's browser. Select a passage of a page: "❝ Citer" puts it in the input
+  as a quote, under a link to the page. Cookies and logins are kept (partition `persist:browser`); sites get no
+  permission (camera, notifications…), new windows open in place.
+- **The harnesses test in it**: Claude gets ten tools (`mcp__poney__browser_navigate`, `_snapshot`, `_click`,
+  `_type`, `_press`, `_scroll`, `_screenshot`, `_evaluate`, `_console`, `_wait`) from a small MCP server on
+  127.0.0.1 with a token, one address per conversation, so each drives its own page; they need no approval, and the
+  panel opens when its conversation is shown with no other panel open. Clicks and keys are real input events. A
+  closed panel is parked transparent under the window, still drawn, so a page can be captured while the user is
+  elsewhere (and Chromium is told not to stop drawing a hidden window) (`src/browser.ts`, `src/browser-mcp.ts`).
+- **Antigravity too, with a switch** (Réglages › Fournisseurs › Antigravity › Navigateur de Poney): agy reads MCP
+  servers only from its global configuration, so Poney adds a server `poney` to `~/.gemini/config/mcp_config.json`
+  (`agy mcp add`, removed when the switch is turned off). It runs `src/browser-bridge.ts` with Poney's Electron as
+  Node; Poney runs agy with the conversation's address in `PONEY_BROWSER_URL` and `PONEY_BROWSER_TOKEN`, so the bridge
+  drives that conversation's page. Run outside Poney, the bridge has no tools. In Manuel and Plan, the browser's tools
+  are allowed for each run only (`--settings` with `mcp(poney/*)`); nothing else of agy's rules changes.
 
 ### The input
 
@@ -150,14 +187,16 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
   title, linked from icon to icon. The icon shimmers while the step runs, turns yellow while it waits for you, red
   when it failed. A click opens what it read and wrote. The app's own warnings (an assessment it could not read, an
   answer refused) are rows too, under the step they are about. Streamed text, new steps and the sent message fade in.
-- **Scrolling**: the view follows the answer until you scroll up once.
+- **Scrolling**: a message sent goes to the top of the view, with empty room below it for its answer; the view stays there while the answer is written, and follows it only once you scroll to its end yourself (or with the round ↓ button).
 - **Command approval** (unless "sans confirmation"): Exécuter, Toujours autoriser or Refuser, with an optional reason
   passed on to the model.
 
 ![A command waiting for approval; the sidebar sorts the conversations by state](docs/screenshots/approval.png)
 
 - **Questions** (`<ask>`): the model can ask a few questions, each with proposed answers and room for your own words;
-  the conversation waits under *Action demandée* like an approval.
+  the conversation waits under *Action demandée* like an approval. Claude's own question tool (`AskUserQuestion`)
+  shows the same questionnaire; agy cannot ask headless, so it is told the `<ask>` format, and is run again with the
+  answers in the same turn.
 - **Plans and sub-agents**: for a request with several steps, the model writes a plan and each task goes to a
   sub-agent, in order, `@parallel` tasks at the same time. A sub-agent's card stays compact; a click opens its whole
   work in a panel on the right.
@@ -167,6 +206,24 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
 - **Markdown answers**: GitHub Markdown, tables, code, LaTeX by KaTeX (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`); raw HTML
   shows as text. Images the agent shows (`![…](path)`) appear in the answer, can be saved or dragged into the project.
 - **Time and speed** under the final answer: total time, tokens, tokens/s (server counts, or estimates marked "≈").
+
+### Text mode
+
+The button beside ☰ in the top bar opens a page for writing, with the files panel beside it. A local model (Poney's
+engine, Ollama or an OpenAI-compatible server, never a Claude model) writes in the text: no chat template, no tools,
+no conversation.
+
+- **The text**: a click on a file of the files panel opens it there (⌘S saves it). Without a file, the text is a
+  draft the app keeps; *Enregistrer* puts it in a new file, in the panel's folder by default, which is then the file
+  edited. *Nouveau* starts a new draft.
+- **Where the model writes**: *Écrire* (⌘↵) always goes on at the end of the text. A button by the text writes
+  elsewhere, like the conversation's *Citer*: *Remplacer* under a selection (a placeholder such as `[NOM]`), *Écrire
+  ici* where a click put the cursor in the text. There, a model trained to fill a gap also sees the text after it
+  (llama-server's `/infill`, Ollama's `suffix`). Other models only see what comes before; in place of a selection,
+  they stop at the end of the line (or of the paragraph, for a selection of several lines).
+- Esc or *Arrêter* stops it, *Retirer* takes back what was written (and puts the selection
+  back). The length (*Courte*, *Moyenne*, *Longue*: 64, 256 or 1024 tokens at most) and the model are kept between
+  launches. Opening a conversation leaves the mode.
 
 ### Settings
 

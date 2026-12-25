@@ -8,11 +8,17 @@ import type { TorStatus } from './agent/tor.ts';
 import type { ModelEngine } from './engine/engine.ts';
 import type { listDir, OpeningApp, ViewedFile } from './files.ts';
 import type { GitBranches, GitRepoStatus, gitFileStates } from './git.ts';
-import type { AgentEvent, ApprovalRequest, AskDraft, Choice, Config, ConversationPair, ContextStats, ConversationSummary, EngineSettings, ProjectIcon, Provider, ProviderType, PublicSettings, QuestionAnswer, Steps, ToolArgs, Viewing } from './types.ts';
+import type { AgentEvent, ApprovalRequest, AskDraft, Choice, Config, ConversationPair, ContextStats, ConversationSummary, EngineSettings, ProjectIcon, ProjectScripts, Provider, ProviderType, ScriptProcess, PublicSettings, QuestionAnswer, Steps, ToolArgs, Viewing } from './types.ts';
 
 /** An event of the agent, with the conversation it comes from. */
 export type SessionEvent = AgentEvent & { session?: string };
+/** What a process started from a script wrote. */
+export interface ScriptOutput { id: number; text: string }
 export type SessionApproval = ApprovalRequest & { session: string };
+/** A piece of a text-mode completion: its text, what it waits for (a model loading), or its end. */
+export type CompletionPiece = { type: 'text'; text: string } | { type: 'status'; text: string } | { type: 'end'; reason: string; error?: string };
+export type CompletionEvent = { id: number } & CompletionPiece;
+
 /** A conversation in the background finished, failed or asks for an approval. */
 export interface AppAlert {
   session: string;
@@ -158,6 +164,9 @@ export interface Channels {
   'engine:setContext': [[model: string, numCtx: number | null], PublicSettings];
   'engine:setOptions': [[patch: Partial<EngineSettings>], PublicSettings];
   'agent:send': [[text: string, turnId?: string, viewing?: Viewing | null], boolean];
+  /** The text mode: a local model continues `prompt` (its pieces come as CompletionEvent); the id of the run. */
+  'completion:start': [[prompt: string, provider: string, model: string, maxTokens: number, suffix: string, stop: string[]], number];
+  'completion:stop': [[id: number], void];
   'agent:rewind': [[turnId: string], { events: AgentEvent[] }];
   'agent:resumeFrom': [[actId: number, edited?: ToolArgs], { events: AgentEvent[] }];
   'agent:stop': [[], void];
@@ -171,6 +180,7 @@ export interface Channels {
   'conversations:delete': [[id: string], void];
   'conversations:markRead': [[ids: string[]], void];
   'session:current': [[], SessionView];
+  'app:ready': [[], void]; // (the window has drawn its first state: it is shown)
   'session:view': [[key: string], SessionView];
   'session:focus': [[key: string], void];
   'session:split': [[], void];
@@ -205,6 +215,11 @@ export interface Channels {
   'files:read': [[rel: string], ViewedFile];
   'files:image': [[src: string], string | null];
   'files:saveImage': [[src: string], string | null];
+  'files:saveText': [[text: string, name: string], string | null];
+  /** A new file, its place chosen in a dialog (in the files panel's folder first): its path in that folder, if it is in it. */
+  'files:saveAs': [[text: string, name: string], { path: string; rel: string | null } | null];
+  'clipboard:write': [[text: string], void];
+  'window:cursor': [[], { x: number; y: number } | null];
   'files:imageInto': [[src: string, dir: string], string[]];
   'files:moveInto': [[paths: string[], dir: string], string[]];
   'files:openExternal': [[rel: string], string];
@@ -223,6 +238,15 @@ export interface Channels {
   'files:trash': [[rel: string], void];
   'app:desktop': [[], string];
   'files:openWith': [[rel: string, app: string | null], void];
+  'scripts:list': [[], ProjectScripts];
+  'scripts:run': [[name: string], number];
+  'scripts:processes': [[], ScriptProcess[]];
+  'scripts:log': [[id: number], string];
+  'scripts:stop': [[id: number], void];
+  'scripts:dismiss': [[id: number], void];
+  'scripts:openUrl': [[url: string], void];
+  'browser:attach': [[key: string, id: number], void];
+  'browser:external': [[url: string], void];
   'git:status': [[], GitRepoStatus];
   'git:fileStates': [[], FileStates];
   'git:diff': [[file: string, opts?: { staged?: boolean; oldPath?: string }], { diff: string; truncated: boolean }];

@@ -8,7 +8,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { InferenceGate, MAX_PASSES } from '../src/engine/gate.ts';
-import { ModelEngine, estimateMemory } from '../src/engine/engine.ts';
+import { ModelEngine, estimateMemory, loadFailure } from '../src/engine/engine.ts';
 import { installEngine, installedEngine } from '../src/engine/install.ts';
 import { readGguf } from '../src/engine/gguf.ts';
 import { scanModels, sameModelFile } from '../src/engine/models.ts';
@@ -471,4 +471,16 @@ test('a server that takes the connection and never answers does not hold up the 
   const baseUrl = `http://127.0.0.1:${port(server)}/v1`;
   await assert.rejects(listModels({ provider: 'openai', baseUrl, timeoutMs: 50 }));
   await assert.rejects(listModels({ provider: 'ollama', baseUrl, timeoutMs: 50 }));
+});
+
+test('a failed load names llama-server’s own error, not its clean-up lines', () => {
+  const head = [
+    '0.00.180.100 I llama_model_loader: loaded meta data with 60 key-value pairs',
+    "0.00.185.785 E llama_model_load: error loading model: check_tensor_dims: tensor 'blk.24.attn_q.weight' not found",
+    '0.00.185.905 E llama_model_load_from_file_impl: failed to load model',
+  ].join('\n');
+  const tail = '0.00.228.620 I srv    operator(): cleaning up before exit...\n0.00.229.353 E srv  server_run_i: exiting due to model loading error\n';
+  assert.equal(loadFailure(head, tail), "check_tensor_dims: tensor 'blk.24.attn_q.weight' not found");
+  assert.equal(loadFailure('', '0.01 E ggml_metal_init: no device found\n0.02 E srv  server_run_i: exiting'), 'no device found');
+  assert.equal(loadFailure('', 'something\nelse\nlast'), 'else last');
 });

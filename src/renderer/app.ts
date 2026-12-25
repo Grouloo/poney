@@ -4,7 +4,7 @@ import { fmtNum, fmtDuration } from './format.ts';
 import { parsePlan, taskParts } from '../agent/plan.ts';
 import { parseQuestions, cleanAnswers } from '../agent/ask.ts';
 import { joinMessage, splitMessage } from '../agent/message-parts.ts';
-import { markdown, esc } from './markdown.ts';
+import { markdown, esc, holdUnfinishedLink } from './markdown.ts';
 import { documentHtml } from './document.ts';
 import { SwipeDetector } from './swipe.ts';
 import { EMOJIS, ICONS, ICON_COLORS, iconSvg } from './project-icons.ts';
@@ -16,13 +16,14 @@ import { wordDiff, type Piece } from './word-diff.ts';
 import DOMPurify from '../../node_modules/dompurify/dist/purify.es.mjs';
 import type { Api } from '../preload.cts';
 import { isGithub, repoName } from '../remote-url.ts';
+import { browserUrl } from '../browser-url.ts';
 import type { RemotesStatus } from '../ipc.ts';
 import type { AntigravityStatus, AppAlert, Attached, ClaudeAccount, ClaudeStatus, FileStates, ListedSkill, ModelGroup, OpeningApps, SessionApproval, SessionEvent, SessionView, SystemPromptView } from '../ipc.ts';
 import type { TorStatus } from '../agent/tor.ts';
 import type { GitFile, GitRepoStatus } from '../git.ts';
 import type { ViewedFile } from '../files.ts';
-import { errorMessage, isRecord, isStringArray, num, str } from '../unknown.ts';
-import type { AgentEvent, Choice, ContextStats, ConversationPair, Viewing, ConversationSummary, Effort, EngineName, EventOf, PlanTask, ProjectIcon, Provider, ProviderType, PublicSettings, AskDraft, Question, QuestionAnswer, ToolArgs, TriageItem, TurnStats } from '../types.ts';
+import { errorMessage, isRecord, isStringArray, list, num, rec, str } from '../unknown.ts';
+import type { AgentEvent, Choice, ContextStats, ConversationPair, Viewing, ConversationSummary, Effort, EngineName, EventOf, PlanTask, ProjectIcon, Provider, ProviderType, PublicSettings, AskDraft, Question, QuestionAnswer, ToolArgs, TriageItem, TurnStats, ProjectScript, ProjectScripts, ScriptProcess } from '../types.ts';
 
 declare global {
   interface Window {
@@ -138,6 +139,37 @@ function makePane(root: HTMLElement): Pane {
 // Whether a transcript follows the answer being written: it stops at the user's first move up, and
 // starts again at the very end (a band of a few lines kept pulling back whoever tried to leave it).
 const following = new WeakMap<HTMLElement, boolean>();
+// A message just sent goes to the top of the view, with room below it for its answer: the view
+// stays there while the answer is written (it does not follow it). The room shrinks as the answer
+// fills it: once longer than the view, there is none.
+const anchors = new WeakMap<HTMLElement, HTMLElement>(); // (a transcript → its message given room)
+/** The room below the message sent: an empty space after the conversation (`--room`). */
+function fitRoom(t: HTMLElement): number {
+  const old = parseFloat(t.style.getPropertyValue('--room')) || 0;
+  const msg = anchors.get(t);
+  const last = t.lastElementChild;
+  let room = 0;
+  if (msg?.isConnected && last instanceof HTMLElement) {
+    const css = getComputedStyle(t);
+    const top = msg.offsetTop - parseFloat(css.paddingTop); // (where the view starts with the message at its top)
+    const end = last.offsetTop + last.offsetHeight + parseFloat(css.paddingBottom); // (the conversation, without the room)
+    room = Math.max(0, Math.ceil(top + t.clientHeight - end));
+  }
+  if (room !== old) t.style.setProperty('--room', `${room}px`);
+  return room;
+}
+/** A message sent: at the top of the view, with room below it, and the view stays there. */
+function giveRoom(t: HTMLElement, msg: HTMLElement) {
+  anchors.set(t, msg);
+  following.set(t, false);
+  fitRoom(t);
+  t.scrollTo({ top: msg.offsetTop - parseFloat(getComputedStyle(t).paddingTop), behavior: 'smooth' });
+}
+/** Another conversation drawn: no room. */
+function dropRoom(t: HTMLElement) {
+  anchors.delete(t);
+  fitRoom(t);
+}
 const panes = [makePane(firstChat), makePane(secondChat)];
 // Away from the end of the conversation: a round ↓ above the input brings it back, scrolling.
 for (const p of panes) {
@@ -146,7 +178,10 @@ for (const p of panes) {
   btn.className = 'scroll-down';
   btn.setAttribute('aria-label', 'Revenir en bas de la conversation');
   btn.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10m0 0-4-4m4 4 4-4"/></svg>';
-  btn.onclick = () => p.transcript.scrollTo({ top: p.transcript.scrollHeight, behavior: 'smooth' });
+  btn.onclick = () => {
+    anchors.delete(p.transcript); // (back to the end: the view follows the answer again)
+    p.transcript.scrollTo({ top: p.transcript.scrollHeight, behavior: 'smooth' });
+  };
   let queued = false;
   const update = () => {
     if (queued) return;
@@ -159,20 +194,27 @@ for (const p of panes) {
   };
   // (at the end, it stays there when an image finishes loading and the conversation grows)
   let atEnd = true;
+  // (after a message sent, only the user's own move to the end makes the view follow again:
+  // not the browser's, as the room left for the answer runs out)
+  let moved = 0;
+  for (const type of ['wheel', 'pointerdown', 'keydown', 'touchmove']) p.transcript.addEventListener(type, () => { moved = performance.now(); }, { passive: true });
   p.transcript.addEventListener('scroll', () => {
     const t = p.transcript;
     const gap = t.scrollHeight - t.scrollTop - t.clientHeight;
     atEnd = gap < 40;
-    following.set(t, gap < 8);
+    // (at the end only through the room left for the answer: the view does not follow it)
+    const mine = !anchors.has(t) || performance.now() - moved < 600;
+    following.set(t, gap < 8 && fitRoom(t) === 0 && mine);
     update();
   }, { passive: true });
   p.transcript.addEventListener('wheel', (e) => { if (e.deltaY < 0) following.set(p.transcript, false); }, { passive: true });
   p.transcript.addEventListener('load', () => {
-    if (atEnd) p.transcript.scrollTop = p.transcript.scrollHeight;
+    if (atEnd && following.get(p.transcript) !== false) p.transcript.scrollTop = p.transcript.scrollHeight;
     update();
   }, true);
-  new MutationObserver(update).observe(p.transcript, { childList: true, subtree: true, characterData: true });
-  new ResizeObserver(update).observe(p.transcript);
+  // (the room follows the answer's length, before the change is painted)
+  new MutationObserver(() => { fitRoom(p.transcript); update(); }).observe(p.transcript, { childList: true, subtree: true, characterData: true });
+  new ResizeObserver(() => { fitRoom(p.transcript); update(); }).observe(p.transcript);
   makeTimeline(p.root, p.transcript);
 }
 
@@ -300,7 +342,7 @@ for (const p of panes) {
   new ResizeObserver(() => inPane(p, () => {
     const atEnd = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 40;
     fitComposer();
-    if (atEnd) transcript.scrollTop = transcript.scrollHeight;
+    if (atEnd && following.get(transcript) !== false) transcript.scrollTop = transcript.scrollHeight;
   })).observe(p.composer);
 }
 // (and under the top bar, which blurs it as it passes: --topbar-h is the bar's height)
@@ -381,6 +423,8 @@ function add<T extends HTMLElement>(el: T): T {
 
 const SEND_ICON = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 13V3.5M3.8 7.5 8 3.3l4.2 4.2"/></svg>';
 const CHEV_LEFT = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>';
+const CHEV_DOWN = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6 8 10.5 12.5 6"/></svg>';
+const CHEV_UP = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 10 8 5.5 12.5 10"/></svg>';
 const CHEV_RIGHT = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>';
 const STOP_ICON = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.6" fill="currentColor"/></svg>';
 for (const p of panes) p.sendBtn.innerHTML = SEND_ICON;
@@ -483,6 +527,7 @@ const firstServer = () => settings.providers?.find((p) => p.type !== 'poney' && 
 const choiceProvider = () => choice().provider ?? firstServer();
 
 async function refreshModels() {
+  if (!settings) return; // (a change of models before the init: the init lists them)
   modelGroups = await window.api.providerModels().catch(() => []);
   const failed = modelGroups.find((g) => g.error && g.provider.id === choiceProvider());
   if (failed) $('status').textContent = `Serveur de modèles injoignable (${failed.name})`;
@@ -494,8 +539,333 @@ async function refreshModels() {
   refreshConversations(); // (the cards show their provider's icon)
   if ($<HTMLDialogElement>('settingsDialog').open) renderProviders();
   for (const p of shownPanes()) if (!p.root.querySelector('#modelMenu')?.classList.contains('hidden')) inPane(p, openModelMenu);
+  if (inTextMode() && !tmRun) tmFillModels();
 }
 window.api.onModelsChanged(refreshModels);
+
+// ---------- The text mode: a local model writes in the text (no conversation, no tools) ----------
+// The text is a file of the files panel (a click there opens it here), or a draft kept by the app until saved.
+const tm = {
+  text: $<HTMLTextAreaElement>('tmText'),
+  model: $<HTMLSelectElement>('tmModel'),
+  length: $<HTMLSelectElement>('tmLength'),
+  status: $('tmStatus'),
+  go: $<HTMLButtonElement>('tmGo'),
+  undo: $<HTMLButtonElement>('tmUndo'),
+  file: $('tmFile'),
+  save: $<HTMLButtonElement>('tmSave'),
+  fresh: $<HTMLButtonElement>('tmNew'),
+};
+type TmWhere = 'end' | 'cursor' | 'selection';
+/** The completion going on (id -1 until the main process names it) and where its text goes. */
+let tmRun: { id: number; start: number; end: number; replaced: string; stopping?: boolean } | null = null;
+/** The last text written, while it is still there as written ("Retirer"), and the passage it replaced. */
+let tmLast: { start: number; text: string; replaced: string } | null = null;
+/** The file edited (its path in the files panel's folder), or null: the draft. */
+let tmDoc: { path: string; pane: Pane; saved: string } | null = null;
+const tmStore = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch {} };
+const tmLoad = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
+const inTextMode = () => document.body.classList.contains('text-mode');
+const tmDirty = () => Boolean(tmDoc && tm.text.value !== tmDoc.saved);
+
+function tmFillModels() {
+  const saved = tm.model.value || tmLoad('textModel') || '';
+  tm.model.innerHTML = '';
+  for (const g of modelGroups) {
+    if (!g.models.length || g.provider.type === 'claude' || g.provider.type === 'antigravity') continue;
+    const group = document.createElement('optgroup');
+    group.label = g.name ?? g.provider.id;
+    for (const m of g.models) group.append(new Option(m.name ?? m.id, `${g.provider.id}\n${m.id}`));
+    tm.model.append(group);
+  }
+  if (!tm.model.options.length) tm.model.append(new Option('Aucun modèle local', ''));
+  if ([...tm.model.options].some((o) => o.value === saved)) tm.model.value = saved;
+}
+
+function tmShowStatus(text: string, error = false) {
+  tm.status.textContent = text;
+  tm.status.classList.toggle('error', error);
+  tm.status.title = text;
+}
+
+/** The head: the file's path (a dot while it differs from the disk), or the draft. */
+function tmShowFile() {
+  tm.file.textContent = `‎${tmDoc ? tmDoc.path : 'Brouillon, pas encore enregistré'}`;
+  tm.file.title = tmDoc ? tmDoc.path : 'Choisissez un fichier dans le panneau des fichiers, ou enregistrez ce brouillon';
+  tm.file.classList.toggle('dirty', tmDirty());
+  tm.save.dataset.tip = `${tmDoc ? 'Enregistrer le fichier' : 'Enregistrer dans un nouveau fichier'} (${MAC ? '⌘S' : 'Ctrl+S'})`;
+  document.querySelectorAll<HTMLElement>('.tree .node').forEach((n) => n.classList.toggle('active', Boolean(tmDoc) && n.dataset.path === tmDoc?.path));
+}
+
+/** The text after a change: the draft kept, the head redrawn. */
+function tmChanged() {
+  if (!tmDoc) tmStore('textMode', tm.text.value);
+  tmShowFile();
+}
+
+function tmSetRunning(running: boolean) {
+  tm.text.readOnly = running;
+  tm.go.textContent = running ? 'Arrêter' : 'Écrire';
+  tm.go.classList.toggle('stop', running);
+  for (const control of [tm.model, tm.length, tm.save, tm.fresh]) control.disabled = running;
+  if (running) tmHideHere();
+  tm.undo.classList.toggle('hidden', running || !tmLast);
+}
+
+/** A file of the files panel, opened here (its changes asked about first). */
+async function tmOpen(rel: string) {
+  if (tmRun) return tmShowStatus('Attendez la fin de l’écriture, ou arrêtez-la.', true);
+  if (tmDoc?.path === rel) return;
+  if (tmDirty() && !confirm(`Abandonner les modifications de « ${tmDoc?.path.split('/').pop()} » ?`)) return;
+  const pane = paneOfFolder() ?? focused;
+  let f: Viewed;
+  try {
+    f = await inPane(pane, () => window.api.readFile(rel));
+  } catch (e) {
+    return tmShowStatus(errorText(e), true);
+  }
+  if (f.kind !== 'text' || f.truncated || f.outside) return tmShowStatus('Seul un fichier texte du projet s’ouvre ici.', true);
+  tmDoc = { path: f.path, pane, saved: f.content };
+  tm.text.value = f.content;
+  tmLast = null;
+  tmSetRunning(false);
+  tmShowStatus('');
+  tmShowFile();
+  tm.text.focus();
+  tm.text.setSelectionRange(0, 0);
+  tm.text.scrollTop = 0;
+}
+
+async function tmSave() {
+  if (tmRun) return;
+  if (tmDoc) {
+    const doc = tmDoc;
+    const text = tm.text.value;
+    try {
+      await inPane(doc.pane, () => window.api.writeFile(doc.path, text));
+    } catch (e) {
+      return tmShowStatus(errorText(e), true);
+    }
+    doc.saved = text;
+    tmShowFile();
+    return tmShowStatus('Enregistré.');
+  }
+  const pane = paneOfFolder() ?? focused;
+  const first = tm.text.value.trim().split('\n')[0].replace(/[^\p{L}\p{N} '-]+/gu, ' ').trim().slice(0, 40);
+  let saved;
+  try {
+    saved = await inPane(pane, () => window.api.saveAs(tm.text.value, `${first || 'Texte'}.txt`));
+  } catch (e) {
+    return tmShowStatus(errorText(e), true);
+  }
+  if (!saved) return;
+  if (saved.rel) {
+    tmDoc = { path: saved.rel, pane, saved: tm.text.value }; // (from now on, the file is the text edited)
+    tmStore('textMode', '');
+    tmShowFile();
+    tmShowStatus('Enregistré.');
+  } else tmShowStatus(`Enregistré dans ${shortPath(saved.path)} (hors du dossier : le brouillon reste ouvert).`);
+}
+
+/** A new draft (the file left, or the draft emptied). */
+function tmNew() {
+  if (tmRun) return;
+  if (tmDirty() && !confirm(`Abandonner les modifications de « ${tmDoc?.path.split('/').pop()} » ?`)) return;
+  if (!tmDoc && tm.text.value.trim() && !confirm('Effacer ce brouillon ?')) return;
+  tmDoc = null;
+  tm.text.value = '';
+  tmLast = null;
+  tmSetRunning(false);
+  tmShowStatus('');
+  tmChanged();
+  tm.text.focus();
+}
+
+/** The place written: the end, the cursor (the text after it seen by the models that can fill a gap), or the selection, replaced. */
+async function tmStart(where: TmWhere = 'end') {
+  if (tmRun) return;
+  const [provider, model] = tm.model.value.split('\n');
+  if (!provider || !model) return tmShowStatus('Aucun modèle local : ajoutez-en un dans les réglages.', true);
+  const value = tm.text.value;
+  const { selectionStart: from, selectionEnd: to } = tm.text;
+  if (where === 'selection' && from === to) return tmShowStatus('Sélectionnez d’abord le passage que le modèle doit remplacer.', true);
+  const start = where === 'end' ? value.length : where === 'selection' ? from : to;
+  const end = where === 'selection' ? to : start;
+  const prompt = value.slice(Math.max(0, start - 32_000), start); // (the context is the model's: the end of what comes before)
+  if (!prompt.trim()) return tmShowStatus('Écrivez d’abord le début du texte.', true);
+  const suffix = where === 'end' ? '' : value.slice(end, end + 8_000);
+  const replaced = value.slice(start, end);
+  // (a passage replaced, for a model that cannot see the text after it: no further than the passage went)
+  const stop = where === 'selection' ? [replaced.includes('\n') ? '\n\n' : '\n'] : [];
+  tmLast = null;
+  if (replaced) tm.text.setRangeText('', start, end, 'start');
+  tmRun = { id: -1, start, end: start, replaced };
+  tmSetRunning(true);
+  tmShowStatus('Écriture…');
+  try {
+    const id = await window.api.startCompletion(prompt, provider, model, Number(tm.length.value) || 256, suffix, stop);
+    if (tmRun && tmRun.id === -1) tmRun.id = id;
+    if (tmRun?.stopping) void window.api.stopCompletion(id);
+  } catch (e) {
+    if (replaced) tm.text.setRangeText(replaced, start, start, 'select');
+    tmRun = null;
+    tmSetRunning(false);
+    tmShowStatus(errorText(e), true);
+  }
+}
+
+function tmStop() {
+  if (!tmRun) return;
+  tmRun.stopping = true;
+  if (tmRun.id !== -1) void window.api.stopCompletion(tmRun.id);
+}
+
+window.api.onCompletion((e) => {
+  const run = tmRun;
+  if (!run) return;
+  if (run.id === -1) run.id = e.id; // (an event before the id came back)
+  if (e.id !== run.id) return;
+  if (e.type === 'status') return tmShowStatus(e.text || 'Écriture…');
+  if (e.type === 'text') {
+    const atBottom = tm.text.scrollTop + tm.text.clientHeight >= tm.text.scrollHeight - 40;
+    tm.text.setRangeText(e.text, run.end, run.end, 'end');
+    run.end += e.text.length;
+    if (atBottom && run.end >= tm.text.value.length - 1) tm.text.scrollTop = tm.text.scrollHeight;
+    tmShowFile();
+    return;
+  }
+  tmRun = null;
+  const written = tm.text.value.slice(run.start, run.end);
+  if (!written && run.replaced) tm.text.setRangeText(run.replaced, run.start, run.start, 'select'); // (nothing in its place: the passage back)
+  tmLast = written ? { start: run.start, text: written, replaced: run.replaced } : null;
+  tmSetRunning(false);
+  tmChanged();
+  tm.text.focus();
+  if (e.reason === 'error') tmShowStatus(e.error ?? 'Le modèle n’a pas répondu.', true);
+  else if (e.reason === 'stopped') tmShowStatus('Arrêté.');
+  else if (!written) tmShowStatus('Le modèle n’a rien écrit.');
+  else if (!tm.status.textContent?.startsWith('Ce modèle')) tmShowStatus(e.reason === 'length' ? '' : 'Le modèle s’est arrêté de lui-même.');
+});
+
+function setTextMode(on: boolean) {
+  if (on === inTextMode()) return;
+  if (!on) tmStop();
+  document.body.classList.toggle('text-mode', on);
+  $('textMode').classList.toggle('hidden', !on);
+  $('textModeBtn').setAttribute('aria-pressed', String(on));
+  if (!on) {
+    // (the files panel goes back to the file viewed)
+    document.querySelectorAll<HTMLElement>('.tree .node').forEach((n) => n.classList.toggle('active', !$('viewer').classList.contains('hidden') && n.dataset.path === openPath));
+    return;
+  }
+  if (!$('filesBar').classList.contains('front')) swapDeck(); // (the files: what the text mode works on)
+  tmFillModels();
+  void window.api.providerModels().then((groups) => { modelGroups = groups; if (inTextMode() && !tmRun) tmFillModels(); }).catch(() => {}); // (servers come and go)
+  if (!tmDoc && !tm.text.value) tm.text.value = tmLoad('textMode') ?? '';
+  tmShowFile();
+  tm.text.focus();
+  if (!tmRun) tm.text.setSelectionRange(tm.text.value.length, tm.text.value.length);
+  tm.text.scrollTop = tm.text.scrollHeight;
+}
+
+$<HTMLButtonElement>('textModeBtn').dataset.tip = 'Mode texte : un modèle local écrit dans vos fichiers';
+$<HTMLButtonElement>('textModeBtn').onclick = () => setTextMode(!inTextMode());
+tm.text.placeholder = 'Commencez un texte, ou ouvrez un fichier du panneau : un modèle local écrit la suite (⌘↵).';
+tm.go.dataset.tip = 'Écrire la suite, à la fin du texte (⌘↵)';
+tm.go.onclick = () => (tmRun ? tmStop() : void tmStart('end'));
+tm.save.onclick = () => void tmSave();
+tm.fresh.onclick = tmNew;
+tm.fresh.dataset.tip = 'Un nouveau brouillon';
+tm.undo.dataset.tip = 'Retirer ce que le modèle vient d’écrire';
+tm.undo.onclick = () => {
+  const last = tmLast;
+  if (last && tm.text.value.slice(last.start, last.start + last.text.length) === last.text) {
+    tm.text.setRangeText(last.replaced, last.start, last.start + last.text.length, last.replaced ? 'select' : 'end');
+    tmChanged();
+  }
+  tmLast = null;
+  tm.undo.classList.add('hidden');
+  tmShowStatus('');
+  tm.text.focus();
+};
+tm.model.onchange = () => tmStore('textModel', tm.model.value);
+tm.length.value = tmLoad('textLength') ?? '256';
+if (!tm.length.value) tm.length.value = '256';
+tm.length.onchange = () => tmStore('textLength', tm.length.value);
+// Writing elsewhere than at the end: a button by the selection ("Remplacer") or by the cursor placed in the text ("Écrire ici").
+const tmHere = document.createElement('button');
+tmHere.className = 'quote-btn hidden';
+tmHere.type = 'button';
+document.body.appendChild(tmHere);
+let tmHereWhere: TmWhere | null = null;
+function tmHideHere() {
+  tmHere.classList.add('hidden');
+  tmHereWhere = null;
+}
+/** Where a place of the textarea is drawn (its line's bottom), measured on a copy of it. */
+function tmCaretPoint(at: number) {
+  const area = tm.text;
+  const style = getComputedStyle(area);
+  const copy = document.createElement('div');
+  for (const p of ['font', 'letterSpacing', 'lineHeight', 'padding', 'border', 'boxSizing', 'tabSize', 'wordSpacing'] as const) copy.style[p] = style[p];
+  const box = area.getBoundingClientRect();
+  copy.style.cssText += `;position:fixed;visibility:hidden;left:${box.left}px;top:${box.top}px;width:${area.clientWidth}px;white-space:pre-wrap;overflow-wrap:anywhere;`;
+  copy.textContent = area.value.slice(0, at);
+  const mark = copy.appendChild(document.createElement('span'));
+  mark.textContent = '​';
+  document.body.appendChild(copy);
+  const r = mark.getBoundingClientRect();
+  copy.remove();
+  return { x: r.left, y: r.bottom - area.scrollTop, inside: r.bottom - area.scrollTop > box.top && r.top - area.scrollTop < box.bottom };
+}
+function tmShowHere(byMouse: boolean) {
+  if (tmRun || document.activeElement !== tm.text) return tmHideHere();
+  const { selectionStart: from, selectionEnd: to, value } = tm.text;
+  const atEnd = !value.slice(to).trim();
+  const where: TmWhere | null = from !== to ? 'selection' : byMouse && !atEnd ? 'cursor' : null;
+  if (!where) return tmHideHere();
+  const point = tmCaretPoint(to);
+  if (!point.inside) return tmHideHere();
+  tmHereWhere = where;
+  tmHere.textContent = where === 'selection' ? '✎ Remplacer' : '✎ Écrire ici';
+  tmHere.dataset.tip = where === 'selection' ? 'Le modèle écrit à la place de la sélection' : 'Le modèle écrit à cet endroit, en tenant compte de la suite si possible';
+  tmHere.classList.remove('hidden');
+  const w = tmHere.offsetWidth;
+  tmHere.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, point.x - w / 2))}px`;
+  tmHere.style.top = `${Math.min(window.innerHeight - 40, point.y + 6)}px`;
+}
+tmHere.addEventListener('mousedown', (e) => e.preventDefault()); // (the selection and the focus stay)
+tmHere.onclick = () => {
+  const where = tmHereWhere;
+  tmHideHere();
+  if (where) void tmStart(where);
+};
+tm.text.addEventListener('mouseup', () => setTimeout(() => tmShowHere(true), 0)); // (a click in a selection: once it is gone)
+tm.text.addEventListener('keyup', (e) => { if (e.shiftKey || e.key === 'Shift') tmShowHere(false); else tmHideHere(); });
+tm.text.addEventListener('scroll', tmHideHere);
+tm.text.addEventListener('blur', tmHideHere);
+document.addEventListener('mousedown', (e) => { if (e.target !== tmHere && e.target !== tm.text) tmHideHere(); });
+let tmDraftTimer = 0;
+tm.text.addEventListener('input', () => {
+  tmHideHere();
+  tmLast = null;
+  tm.undo.classList.add('hidden');
+  tmShowFile();
+  clearTimeout(tmDraftTimer);
+  if (!tmDoc) tmDraftTimer = window.setTimeout(() => tmStore('textMode', tm.text.value), 400);
+});
+tm.text.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+    e.preventDefault();
+    if (!tmRun) void tmStart('end');
+  } else if ((MAC ? e.metaKey : e.ctrlKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    void tmSave();
+  } else if (e.key === 'Escape' && tmRun) {
+    e.preventDefault();
+    tmStop();
+  }
+});
 
 /** The input follows the model: its name, and what can be set for it. */
 function renderChoice() {
@@ -844,8 +1214,31 @@ function antigravityCard(p: Provider) {
       ...(l.disabled ? { note: 'Sans objet pour l’instant' } : {}),
     }])),
   })));
+  if (antigravity.installed && p.enabled) agyBrowserSwitch(card);
   modelChecks(card, p, antigravity.models.map((m) => ({ id: m.value, name: m.name })));
   return card;
+}
+
+/** Poney's browser for Antigravity: a server in agy's global MCP configuration, said as such. */
+function agyBrowserSwitch(card: HTMLElement) {
+  const box = card.appendChild(div('provider-models'));
+  const row = box.appendChild(document.createElement('label'));
+  row.className = 'provider-check';
+  const check = row.appendChild(document.createElement('input'));
+  check.type = 'checkbox';
+  check.className = 'switch';
+  check.checked = settings.config.agyBrowser;
+  row.appendChild(document.createElement('span')).textContent = 'Navigateur de Poney';
+  const note = box.appendChild(div('muted'));
+  note.textContent = 'Antigravity teste dans le panneau Navigateur de sa conversation, comme Claude. agy ne lit ses serveurs MCP que dans sa configuration globale : Poney y inscrit un serveur « poney » (~/.gemini/config/mcp_config.json), sans outil quand agy tourne hors de Poney, et le retire si vous désactivez ceci.';
+  check.onchange = () => afterSlide(async () => {
+    try {
+      settings = await window.api.setConfig({ agyBrowser: check.checked });
+    } catch (e) {
+      check.checked = settings.config.agyBrowser;
+      note.textContent = errorMessage(e);
+    }
+  });
 }
 
 // ---------- Claude login ----------
@@ -1288,7 +1681,8 @@ function addUserMessage(text: string, turnId?: string) {
     m.appendChild(btn);
   }
   add(m);
-  scrollDown(true); // (the user's own message: to its answer)
+  if (replaying || target) scrollDown(true);
+  else giveRoom(transcript, m); // (sent now: at the top of the view, room for its answer below)
   return m;
 }
 
@@ -1441,6 +1835,7 @@ function replayTranscript(events: AgentEvent[]) {
   planBlock = null;
   renderMemory([]); // (same for the memory)
   transcript.innerHTML = '';
+  dropRoom(transcript);
   chat.classList.remove('fresh');
   bubbles.clear();
   cards.clear();
@@ -1884,16 +2279,150 @@ function autosize() {
   input.style.overflowY = input.scrollHeight > 220 ? 'auto' : 'hidden';
 }
 
-// Links in the answers: web pages in the browser, never in this window.
+type Lines = { from: number; to: number };
+/**
+ * A link of an answer to a file ("src/a.ts", "./a.md", "file:///…/a.ts", an absolute path), and the
+ * lines it points at ("a.ts:12", "a.ts:12-20", "a.ts#L12-L20"). The path is relative to the project
+ * when inside it; outside, the viewer shows it read-only. Null: not a file.
+ */
+function linkedFile(href: string, cwd: string): { path: string; lines?: Lines } | null {
+  if (/^[a-z][a-z\d+.-]*:(?!\d)/i.test(href) && !/^file:/i.test(href)) return null; // (another scheme; "a.ts:12" is a line)
+  let p = href.replace(/^file:\/\//i, '');
+  try { p = decodeURIComponent(p); } catch {}
+  const at = /(?:#L|:)(\d+)(?:-L?(\d+))?(?::\d+)?$/.exec(p);
+  const lines = at ? { from: Number(at[1]), to: Math.max(Number(at[1]), Number(at[2] ?? at[1])) } : undefined;
+  if (at) p = p.slice(0, at.index);
+  p = p.replace(/^\.\//, '');
+  if (!p || p.startsWith('#')) return null;
+  const root = cwd.replace(/\/$/, '');
+  if (root && p.startsWith(`${root}/`)) p = p.slice(root.length + 1);
+  return { path: p, lines };
+}
+
+// Links in the answers: web pages in the browser, never in this window; files of the
+// project in the side panel (in a tab of their own).
 for (const area of [...panes.map((p) => p.transcript), $('agentPanelBody')]) {
   area.addEventListener('click', (e) => {
     const a = (e.target as HTMLElement).closest<HTMLElement>('.bubble a[href]');
     if (!a) return;
     e.preventDefault();
     const href = a.getAttribute('href') ?? '';
-    if (/^(https?:|mailto:)/i.test(href)) window.open(href);
+    if (/^(https?:|mailto:)/i.test(href)) return void window.open(href);
+    const p = panes.find((x) => x.transcript === area) ?? focused;
+    const link = inPane(p, () => linkedFile(href, activeDir()));
+    if (!link) return;
+    if (p !== focused) focusPane(p);
+    void openFile(link.path, { tab: true, lines: link.lines, link: true });
+  });
+  // On a link to lines of a file: the passage, in a floating bubble.
+  area.addEventListener('mouseover', (e) => {
+    const a = (e.target as HTMLElement).closest<HTMLElement>('.bubble a[href]');
+    if (!a || a === peekFor) return;
+    hidePeek();
+    const link = linkedFile(a.getAttribute('href') ?? '', inPane(panes.find((x) => x.transcript === area) ?? focused, activeDir));
+    if (!link?.lines) return;
+    peekFor = a;
+    const p = panes.find((x) => x.transcript === area) ?? focused;
+    const lines = link.lines;
+    peekTimer = setTimeout(() => void showPeek(a, p, link.path, lines), 250);
+  });
+  area.addEventListener('mouseout', (e) => {
+    // (not shown yet: the link left, no bubble; shown: the pointer may be on its way to it)
+    if (peekFor && !peek.matches(':popover-open') && !peekFor.contains(e.relatedTarget as Node | null)) hidePeek();
   });
 }
+
+const PEEK_MAX = 40; // (lines shown at most: the rest in the side panel)
+const peek = document.body.appendChild(div('line-peek'));
+peek.popover = 'manual';
+let peekFor: HTMLElement | null = null;
+let peekTimer: ReturnType<typeof setTimeout> | null = null;
+let peekWatch: ReturnType<typeof setInterval> | null = null;
+let peekSeen = 0; // (when the pointer was last on the link or the bubble)
+let peekOpen: (() => void) | null = null; // (a click on the bubble: the file at these lines)
+const PEEK_GRACE = 300; // (ms to cross from the link to the bubble)
+/** The point (page pixels) is on the link hovered, or on its bubble. */
+function onPeek(x: number, y: number) {
+  const inside = (c: DOMRect, slack: number) => x >= c.left - slack && x <= c.right + slack && y >= c.top - slack && y <= c.bottom + slack;
+  return Boolean(peekFor?.isConnected && [...peekFor.getClientRects()].some((c) => inside(c, 2)))
+    || (peek.matches(':popover-open') && inside(peek.getBoundingClientRect(), 0));
+}
+function hidePeek() {
+  if (peekTimer) clearTimeout(peekTimer);
+  if (peekWatch) clearInterval(peekWatch);
+  peekTimer = peekWatch = null;
+  peekFor = null;
+  peekOpen = null;
+  if (peek.matches(':popover-open')) peek.hidePopover();
+}
+peek.addEventListener('click', () => { const open = peekOpen; hidePeek(); open?.(); });
+async function showPeek(a: HTMLElement, p: Pane, path: string, { from, to }: Lines) {
+  const f = await inPane(p, () => window.api.readFile(path)).catch(() => null);
+  if (peekFor !== a) return; // (the pointer left meanwhile)
+  const all = f?.kind === 'text' ? f.content.split('\n') : null;
+  const name = path.split('/').pop() ?? path;
+  let body: string;
+  if (!all) body = `<div class="peek-none">${f ? 'Aperçu indisponible pour ce fichier.' : 'Fichier introuvable.'}</div>`;
+  else if (from > all.length) body = `<div class="peek-none">Le fichier n’a que ${all.length} lignes.</div>`;
+  else {
+    const last = Math.min(to, all.length, from + PEEK_MAX - 1);
+    const text = all.slice(from - 1, last).join('\n');
+    const ext = name.includes('.') ? name.split('.').pop()!.toLowerCase() : name.toLowerCase();
+    const lang = EXT_LANG[ext];
+    const html = lang && hljs.getLanguage(lang) ? hljs.highlight(text, { language: lang, ignoreIllegals: true }).value : esc(text);
+    // (a row per line: a long one wraps, its number stays beside it)
+    const rows = htmlLines(html).map((line, i) => `<span class="peek-n">${from + i}</span><code>${line || ' '}</code>`).join('');
+    const more = Math.min(to, all.length) > last ? `<div class="peek-more">… ${Math.min(to, all.length) - last} lignes de plus</div>` : '';
+    body = `<div class="peek-code hljs">${rows}</div>${more}`;
+  }
+  const where = from === to ? `ligne ${from}` : `lignes ${from}–${to}`;
+  peek.innerHTML = `<div class="peek-head"><span class="peek-name"></span><span class="peek-lines">${where}</span></div><div class="peek-body">${body}</div>`;
+  peek.querySelector<HTMLElement>('.peek-name')!.textContent = f?.outside ? shortPath(f.path) : path;
+  peek.showPopover();
+  const r = a.getBoundingClientRect();
+  const t = peek.getBoundingClientRect();
+  const below = r.bottom + 8 + t.height <= innerHeight - 6 || r.top - 8 - t.height < 6;
+  peek.style.top = `${below ? Math.min(r.bottom + 8, innerHeight - t.height - 6) : r.top - 8 - t.height}px`;
+  peek.style.left = `${Math.max(6, Math.min(r.left, innerWidth - t.width - 6))}px`;
+  peekOpen = () => { if (p !== focused) focusPane(p); void openFile(path, { tab: true, lines: { from, to } }); };
+  peekSeen = performance.now();
+  // While it shows: the pointer's real place, asked of the app (the page's events can miss it
+  // leaving). On the link or the bubble it stays; off both a moment, it goes.
+  peekWatch = setInterval(() => {
+    void window.api.cursor().then((at) => {
+      if (peekFor !== a) return;
+      if (at && onPeek(at.x, at.y)) peekSeen = performance.now();
+      else if (performance.now() - peekSeen > PEEK_GRACE) hidePeek();
+    }, () => {});
+  }, 100);
+}
+/** Highlighted HTML cut at its line breaks, each line with its spans closed and opened again. */
+function htmlLines(html: string): string[] {
+  const out: string[] = [];
+  const open: string[] = [];
+  let line = '';
+  for (const part of html.split(/(<span[^>]*>|<\/span>|\n)/)) {
+    if (part === '\n') {
+      out.push(line + '</span>'.repeat(open.length));
+      line = open.join('');
+    } else {
+      if (part.startsWith('<span')) open.push(part);
+      else if (part === '</span>') open.pop();
+      line += part;
+    }
+  }
+  out.push(line);
+  return out;
+}
+// (the link and its bubble left by any way, even redrawn under the pointer: the bubble goes,
+// after a moment to cross from one to the other once it shows)
+document.addEventListener('mousemove', (e) => {
+  if (!peekFor) return;
+  if (onPeek(e.clientX, e.clientY)) peekSeen = performance.now();
+  else if (!peek.matches(':popover-open') || performance.now() - peekSeen > PEEK_GRACE) hidePeek();
+});
+document.addEventListener('scroll', (e) => { if (!peek.contains(e.target as Node)) hidePeek(); }, true); // (its own scroll: it stays)
+window.addEventListener('blur', hidePeek);
 
 // ---------- ⌘F: search the conversation worked in, or the file in the viewer (the one clicked last) ----------
 let findZone: 'chat' | 'viewer' = 'chat';
@@ -1976,6 +2505,7 @@ quoteBtn.title = 'Citer ce passage dans votre message';
 document.body.appendChild(quoteBtn);
 let quoteRange: Range | null = null;
 let quoteFile = false; // (the passage is of the file in the viewer)
+let quoteFromPage: { text: string; from: string; key: string | null } | null = null; // (a passage of a page of the browser panel)
 
 /** The selected text; formulas give back their LaTeX source instead of their rendering. */
 function selectionText(range: Range) {
@@ -1997,30 +2527,51 @@ function selectionText(range: Range) {
 function hideQuoteBtn() {
   quoteBtn.classList.add('hidden');
   quoteRange = null;
+  quoteFromPage = null;
 }
 
 /** The "Citer" button under a selection of the conversation or of the viewer. */
 function showQuoteBtn(range: Range, file: boolean) {
-  quoteRange = range.cloneRange();
-  quoteFile = file;
   const rects = range.getClientRects();
   const r = rects[rects.length - 1] || range.getBoundingClientRect();
+  showQuoteAt(r.right, r.bottom);
+  quoteRange = range.cloneRange();
+  quoteFile = file;
+}
+
+/** The button under a point (the end of a selection); `page`: the passage, when it is of a page of the browser. */
+function showQuoteAt(x: number, y: number, page: typeof quoteFromPage = null) {
+  quoteRange = null;
+  quoteFromPage = page;
   quoteBtn.classList.remove('hidden');
   const w = quoteBtn.offsetWidth;
-  quoteBtn.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.right - w / 2))}px`;
-  quoteBtn.style.top = `${Math.min(window.innerHeight - 40, r.bottom + 6)}px`;
+  quoteBtn.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, x - w / 2))}px`;
+  quoteBtn.style.top = `${Math.min(window.innerHeight - 40, y + 6)}px`;
 }
 
 document.addEventListener('mousedown', (e) => { if (e.target !== quoteBtn) hideQuoteBtn(); });
 for (const p of panes) p.transcript.addEventListener('scroll', hideQuoteBtn);
 quoteBtn.addEventListener('mousedown', (e) => e.preventDefault()); // keep the selection
-quoteBtn.onclick = () => quoteRange && (quoteFile ? quoteViewer(quoteRange) : quote(quoteRange));
+quoteBtn.onclick = () => {
+  if (quoteFromPage) {
+    const { text, from, key } = quoteFromPage;
+    const p = shownPanes().find((x) => sessionOf(x) === key) ?? focused; // (the conversation the page is of)
+    focusPane(p);
+    return inPane(p, () => quoteText(text, from));
+  }
+  if (quoteRange) quoteFile ? quoteViewer(quoteRange) : quote(quoteRange);
+};
 
 /** The passage (a range of the conversation) goes into the input, as a quote; `from`: the file it comes from, first. */
 function quote(range: Range, from = '') {
   const text = selectionText(range);
-  hideQuoteBtn();
   window.getSelection()?.removeAllRanges();
+  quoteText(text, from);
+}
+
+/** A text into the input, as a quote, after what is typed; `from` (where it comes from) on its first line. */
+function quoteText(text: string, from = '') {
+  hideQuoteBtn();
   if (!text) return;
   const quote = [...(from ? [from] : []), ...text.split('\n')].map((l) => `> ${l}`.trimEnd()).join('\n');
   const cur = input.value;
@@ -2120,11 +2671,17 @@ function stopRunTimer() {
 }
 
 // ---------- rendering agent events ----------
+/** What a harness does in the browser panel, as its card says it. */
+const BROWSER_ACTIONS: Record<string, string> = {
+  navigate: 'Ouvrir', snapshot: 'Lire la page', click: 'Cliquer', type: 'Saisir', press: 'Touches', scroll: 'Défiler',
+  screenshot: 'Capture d’écran', evaluate: 'Script', console: 'Console', wait: 'Attendre',
+};
 function summarize(tool: string, args: ToolArgs = {}) {
   switch (tool) {
     case 'run': return args.command || '';
     case 'web_search': return args.query || '';
     case 'fetch': return args.url || '';
+    case 'browser': return `${BROWSER_ACTIONS[args.action ?? ''] ?? args.action ?? ''} ${args.detail ?? ''}`.trim();
     case 'search': return `${args.query || args.pattern || ''}  ${args.path && args.path !== '.' ? `in ${args.path}` : ''}`;
     case 'read': return `${args.path || ''}${args.start ? `:${args.start}-${args.end || ''}` : ''}`;
     case 'recall': return args.query || '';
@@ -2203,7 +2760,7 @@ function setThinking(el: HTMLElement, summary: string, text: string) {
   el.querySelector<HTMLElement>('.thinking-text')!.textContent = text;
 }
 
-const TOOL_LABEL: Record<string, string> = { list: 'Lister', read: 'Lire', search: 'Chercher', write: 'Écrire', edit: 'Modifier', run: 'Exécuter', web_search: 'Web', fetch: 'Page web', agent: 'Sous-agent', plan: 'Plan', remember: 'Mémoriser', forget: 'Oublier', recall: 'Retrouver', ask: 'Questions', image: 'Image' };
+const TOOL_LABEL: Record<string, string> = { list: 'Lister', read: 'Lire', search: 'Chercher', write: 'Écrire', edit: 'Modifier', run: 'Exécuter', web_search: 'Web', fetch: 'Page web', agent: 'Sous-agent', plan: 'Plan', remember: 'Mémoriser', forget: 'Oublier', recall: 'Retrouver', ask: 'Questions', image: 'Image', browser: 'Navigateur' };
 
 function renderDiff(diff: string) {
   const lines = diff.split('\n');
@@ -2239,7 +2796,7 @@ function streamingDisplay(raw: string) {
   if (nativePending) visible = visible.slice(0, open);
   const { text, actions } = parseActions(visible, { final: false });
   const pending = nativePending || actions.some((a) => !a.complete);
-  return { text: text.replace(/<\|?[a-z_]*$/, ''), pending };
+  return { text: holdUnfinishedLink(text.replace(/<\|?[a-z_]*$/, '')), pending };
 }
 
 // Streaming redraws are batched: redrawing a long answer (Markdown, KaTeX) and
@@ -2274,11 +2831,27 @@ function drawStreaming() {
     b.bubble.innerHTML = markdown(text) + (live || (pending || b.toolPending ? `<p class="muted"><span class="spin">◌</span> prépare une action${tool}…</p>` : ''));
     showImages(b.bubble);
     fadeInText(b);
+    placeCaret(b.bubble);
     if (liveBubble === b) renderLivePanel();
   }
   dirty.clear();
   drawCost = performance.now() - t0;
   forPanes(() => scrollDown());
+}
+
+/** The blinking caret right after the last character written (not alone on a line under the last block). */
+function placeCaret(bubble: HTMLElement) {
+  const walker = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => n.parentElement?.closest('.muted, .live-action, .katex, .math') ? NodeFilter.FILTER_REJECT
+      : n.textContent?.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
+  });
+  let last: Node | null = null;
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) last = n;
+  if (!last || bubble.querySelector('.muted, .live-action')) return; // (nothing yet, or an action being prepared: its own sign)
+  const caret = document.createElement('span');
+  caret.className = 'caret';
+  const after = last.parentElement?.classList.contains('fresh') ? last.parentElement : last; // (out of the fade of the text just come)
+  after.parentNode?.insertBefore(caret, after.nextSibling);
 }
 
 // The text of an answer comes in at each redraw: its new pieces fade in. The bubble is drawn
@@ -2454,6 +3027,202 @@ function closeLivePanel() {
 }
 $<HTMLButtonElement>('livePanelClose').onclick = closeLivePanel;
 
+// ---------- the browser panel: each conversation's own page, which its harness can drive too ----------
+/** The <webview> element's methods used here (Electron's tag; its type is not in the window's). */
+interface Webview extends HTMLElement {
+  getURL(): string;
+  getTitle(): string;
+  isLoading(): boolean;
+  canGoBack(): boolean;
+  canGoForward(): boolean;
+  goBack(): void;
+  goForward(): void;
+  reload(): void;
+  stop(): void;
+  loadURL(url: string): Promise<void>;
+  getWebContentsId(): number;
+}
+const browserPanel = $('browserPanel');
+const browserBody = $('browserBody');
+const browserUrlInput = $<HTMLInputElement>('browserUrl');
+const pages = new Map<string, Webview>(); // conversation -> its page (the last used last)
+const ready = new WeakSet<Webview>(); // (its methods answer from its first dom-ready)
+// The last load of a page, when it failed: Electron draws nothing then, not even an error page.
+const failures = new WeakMap<Webview, { url: string; code: number; name: string }>();
+/** What the panel says of a failed load, by Chromium's error code. */
+function failureText(code: number) {
+  if (code === -102 || code === -101 || code === -100) return 'Rien ne répond à cette adresse. Le serveur est-il lancé ?';
+  if (code === -105 || code === -137) return 'Cette adresse est introuvable.';
+  if (code === -106) return 'Pas de connexion Internet.';
+  if (code === -118 || code === -7) return 'Le serveur ne répond pas.';
+  if (code <= -200 && code > -300) return 'Le certificat de ce site n’est pas valide.';
+  return 'La page n’a pas pu s’ouvrir.';
+}
+let browserKey: string | null = null; // the conversation whose page the panel shows
+let parkTimer: ReturnType<typeof setTimeout> | undefined;
+const MAX_PAGES = 8;
+const browserShown = () => !browserPanel.classList.contains('hidden');
+const currentPage = () => (browserKey === null ? undefined : pages.get(browserKey));
+const pageUrl = (w: Webview | undefined) => (w && ready.has(w) ? w.getURL() : w?.getAttribute('src') ?? '');
+
+/** The conversation's page, made if it has none (the main process is told its id, for the harness). */
+function pageOf(key: string): Webview {
+  const had = pages.get(key);
+  if (had) {
+    pages.delete(key);
+    pages.set(key, had);
+    return had;
+  }
+  const page = document.createElement('webview') as Webview;
+  page.setAttribute('partition', 'persist:browser');
+  page.setAttribute('src', 'about:blank');
+  page.addEventListener('dom-ready', () => {
+    if (!ready.has(page)) void window.api.browserAttach(key, page.getWebContentsId());
+    ready.add(page);
+    if (page === currentPage()) renderBrowserHead();
+  });
+  page.addEventListener('did-start-loading', () => failures.delete(page)); // (before the panel is drawn again)
+  page.addEventListener('did-fail-load', (e) => {
+    const f = rec(e);
+    if (f.isMainFrame !== true || num(f.errorCode) === -3) return; // (-3: cut short by another load)
+    failures.set(page, { url: str(f.validatedURL), code: num(f.errorCode), name: str(f.errorDescription) });
+    if (page === currentPage()) renderBrowserHead();
+  });
+  for (const ev of ['did-navigate', 'did-navigate-in-page', 'page-title-updated', 'did-start-loading', 'did-stop-loading']) {
+    page.addEventListener(ev, () => { if (page === currentPage()) renderBrowserHead(); });
+  }
+  page.addEventListener('ipc-message', (e) => onPageMessage(page, e));
+  browserBody.appendChild(page);
+  pages.set(key, page);
+  for (const [k, old] of pages) { // (too many: the least used go, never the one shown)
+    if (pages.size <= MAX_PAGES) break;
+    if (old === currentPage() || old === page) continue;
+    old.remove();
+    pages.delete(k);
+  }
+  return page;
+}
+
+function renderBrowserHead() {
+  const page = currentPage();
+  const url = pageUrl(page);
+  const blank = !url || url === 'about:blank';
+  if (document.activeElement !== browserUrlInput) browserUrlInput.value = blank ? '' : url;
+  const live = Boolean(page && ready.has(page));
+  $<HTMLButtonElement>('browserBack').disabled = !live || !page!.canGoBack();
+  $<HTMLButtonElement>('browserForward').disabled = !live || !page!.canGoForward();
+  const loading = live && page!.isLoading() && !blank;
+  const reload = $<HTMLButtonElement>('browserReload');
+  reload.textContent = loading ? '✕' : '↻';
+  reload.dataset.tip = loading ? 'Arrêter' : 'Recharger';
+  reload.disabled = blank;
+  $<HTMLButtonElement>('browserExternal').disabled = !/^https?:/.test(url);
+  $('browserProgress').classList.toggle('loading', loading);
+  browserBody.classList.toggle('has-page', !blank);
+  const failed = page && failures.get(page);
+  const error = $('browserError');
+  error.hidden = !failed;
+  if (failed) {
+    error.querySelector('.browser-error-title')!.textContent = failureText(failed.code);
+    error.querySelector('.browser-error-detail')!.textContent = `${failed.url.replace(/\/$/, '')} · ${failed.name}`;
+  }
+  for (const w of pages.values()) w.classList.toggle('current', w === page);
+  const btn = $<HTMLButtonElement>('browserBtn');
+  btn.setAttribute('aria-pressed', String(browserShown()));
+  btn.dataset.tip = `${browserShown() ? 'Fermer' : 'Ouvrir'} le navigateur (${shortcutText(SHORTCUTS.showBrowser)})`;
+}
+
+/** Opens the panel on the page of a conversation (the one worked in by default), at an address if one is given. */
+function openBrowser({ url, key = sessionOf(focused) ?? '' }: { url?: string; key?: string } = {}) {
+  if (!key) return;
+  closeViewer();
+  if (!$('viewer').classList.contains('hidden')) return; // (a file being edited stays: the user said so)
+  closeAgentPanel();
+  closeDiffPanel();
+  if (liveBubble) closeLivePanel();
+  browserKey = key;
+  const page = pageOf(key);
+  clearTimeout(parkTimer);
+  browserPanel.classList.remove('parked', 'hidden');
+  if (url) loadInPage(page, url);
+  renderBrowserHead();
+  if (!url && (!pageUrl(page) || pageUrl(page) === 'about:blank')) setTimeout(() => browserUrlInput.focus(), 60);
+}
+
+function closeBrowser() {
+  if (!browserShown()) return;
+  if (quoteFromPage) hideQuoteBtn();
+  browserPanel.classList.add('hidden');
+  clearTimeout(parkTimer);
+  parkTimer = setTimeout(() => browserPanel.classList.add('parked'), 300); // (after it faded out)
+  renderBrowserHead();
+}
+
+function loadInPage(page: Webview, input: string) {
+  const url = browserUrl(input);
+  if (ready.has(page)) void page.loadURL(url).catch(() => {}); // (a failed load says so in the panel: did-fail-load)
+  else page.setAttribute('src', url);
+}
+
+$<HTMLButtonElement>('browserBtn').onclick = () => (browserShown() ? closeBrowser() : openBrowser());
+$<HTMLButtonElement>('browserClose').onclick = closeBrowser;
+$<HTMLButtonElement>('browserBack').onclick = () => currentPage()?.goBack();
+$<HTMLButtonElement>('browserForward').onclick = () => currentPage()?.goForward();
+$<HTMLButtonElement>('browserReload').onclick = () => {
+  const page = currentPage();
+  if (!page || !ready.has(page)) return;
+  if (page.isLoading()) page.stop();
+  else page.reload();
+};
+$<HTMLButtonElement>('browserRetry').onclick = () => {
+  const page = currentPage();
+  const failed = page && failures.get(page);
+  if (page && failed) loadInPage(page, failed.url);
+};
+$<HTMLButtonElement>('browserExternal').onclick = () => void window.api.browserExternal(pageUrl(currentPage()));
+$<HTMLFormElement>('browserForm').onsubmit = (e) => {
+  e.preventDefault();
+  const page = currentPage();
+  if (!page || !browserUrlInput.value.trim()) return;
+  loadInPage(page, browserUrlInput.value);
+  browserUrlInput.blur();
+  page.focus();
+};
+browserUrlInput.addEventListener('focus', () => browserUrlInput.select());
+browserUrlInput.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  e.stopPropagation();
+  browserUrlInput.blur();
+  renderBrowserHead();
+});
+// Another side panel opening: the browser makes room for it (one side panel at a time).
+const browserMakesRoom = new MutationObserver(() => {
+  if (browserShown() && ['viewer', 'agentPanel', 'diffPanel', 'livePanel'].some((id) => !$(id).classList.contains('hidden'))) closeBrowser();
+});
+for (const id of ['viewer', 'agentPanel', 'diffPanel', 'livePanel']) browserMakesRoom.observe($(id), { attributes: true, attributeFilter: ['class'] });
+
+// A harness needs its conversation's page (made here, parked if the panel is closed), or moved it.
+window.api.onBrowserEnsure((key) => void pageOf(key));
+window.api.onBrowserUsed(({ key }) => {
+  if (browserShown() && browserKey === key) return renderBrowserHead();
+  // (its conversation in view, and no other panel open: the user sees it work)
+  const inView = shownPanes().some((p) => sessionOf(p) === key);
+  const panelOpen = browserShown() || ['viewer', 'agentPanel', 'diffPanel', 'livePanel'].some((id) => !$(id).classList.contains('hidden'));
+  if (inView && !panelOpen) openBrowser({ key });
+});
+
+// A selection in a page: the "Citer" button under it; the passage goes to its conversation's input, its page first.
+function onPageMessage(page: Webview, e: Event) {
+  const { channel, args } = rec(e);
+  if (channel !== 'selection') return;
+  const sel = rec(list(args)[0]);
+  const text = str(sel.text).trim();
+  if (!text || page !== currentPage() || !browserShown()) return void (quoteFromPage && hideQuoteBtn());
+  const box = page.getBoundingClientRect();
+  const title = str(sel.title).replace(/[[\]]/g, '').trim() || str(sel.url);
+  showQuoteAt(box.left + num(sel.right), box.top + num(sel.bottom), { text, from: `[${title}](${str(sel.url)})`, key: browserKey });
+}
+
 /** Draws the panel: the content being written, or the file with the block found and the new text. */
 function renderLivePanel(first = false) {
   const b = liveBubble;
@@ -2590,6 +3359,7 @@ function onEvent(ev: SessionEvent) {
         b.thinkingEl.classList.replace('running', 'ok');
       } else b.thinkingEl?.remove();
       if (ev.text) {
+        answerText.set(b.el, ev.text);
         b.bubble.innerHTML = markdown(ev.text);
         showImages(b.bubble);
         fadeInText(b); // (its last piece goes on fading)
@@ -2868,6 +3638,7 @@ function onEvent(ev: SessionEvent) {
         retry.onclick = retryTurn;
         add(row);
       }
+      if (!target) addAnswerActions();
       // One timing line for the whole answer, not one per tool call.
       if (ev.stats) {
         const meta = div('gen-meta', esc(formatStats(ev.stats) + (ev.reason === 'stopped' ? ' · interrompu' : '')));
@@ -2881,6 +3652,40 @@ function onEvent(ev: SessionEvent) {
       if (pane === focused) input.focus();
       break;
   }
+}
+
+/** The Markdown of each answer drawn: what its copy and save buttons take. */
+const answerText = new WeakMap<HTMLElement, string>();
+/** Under the turn's last answer: copy it, save it in a file. */
+function addAnswerActions() {
+  const t = pane.transcript;
+  const answers = [...t.querySelectorAll<HTMLElement>(':scope > .msg')];
+  const last = answers.at(-1);
+  const text = last?.classList.contains('assistant') ? answerText.get(last) : undefined;
+  if (!last || !text || last.nextElementSibling?.classList.contains('answer-actions')) return;
+  const row = div('answer-actions');
+  const button = (glyph: MenuGlyph, label: string, run: (b: HTMLButtonElement) => void) => {
+    const b = row.appendChild(document.createElement('button'));
+    b.type = 'button';
+    b.className = 'ghost icon';
+    b.title = label;
+    b.setAttribute('aria-label', label);
+    b.innerHTML = menuIconSvg(glyph);
+    b.onclick = () => run(b);
+  };
+  button('copy', 'Copier la réponse', (b) => {
+    void window.api.copyText(text).then(() => {
+      b.innerHTML = menuIconSvg('check');
+      b.title = 'Copiée';
+      setTimeout(() => { b.innerHTML = menuIconSvg('copy'); b.title = 'Copier la réponse'; }, 1500);
+    }, (err: unknown) => { $('status').textContent = `Copie impossible : ${String(err)}`; });
+  });
+  const title = lastConversations.find((x) => x.id === currentConversation())?.title || 'Réponse';
+  button('save', 'Enregistrer la réponse dans un fichier…', () => {
+    void window.api.saveText(text, title).then((file) => { if (file) $('status').textContent = `Réponse enregistrée : ${file}`; },
+      (err: unknown) => { $('status').textContent = String(err); });
+  });
+  last.after(row);
 }
 
 function onApproval(req: SessionApproval) {
@@ -2940,6 +3745,10 @@ function saveAskDraft(draft: AskDraft | null) {
   askSaveTimer = setTimeout(() => inPane(p, () => window.api.setAskDraft(draft)), 300);
 }
 
+/** The questionnaires folded to a bar (by their questions): drawn again folded, until unfolded. */
+const foldedAsks = new Set<string>();
+try { const kept: unknown = JSON.parse(localStorage.getItem('foldedAsks') ?? '[]'); if (Array.isArray(kept)) for (const k of kept) if (typeof k === 'string') foldedAsks.add(k); } catch {}
+const keepFolded = () => { try { localStorage.setItem('foldedAsks', JSON.stringify([...foldedAsks].slice(-20))); } catch {} };
 function showQuestionnaire(card: HTMLElement, id: number, questions: Question[]) {
   closeQuestionnaire();
   if (!card.querySelector('.ask-wait')) card.appendChild(div('ask-wait', 'En attente de vos réponses, dans la zone de saisie'));
@@ -2948,7 +3757,9 @@ function showQuestionnaire(card: HTMLElement, id: number, questions: Question[])
   form.dataset.id = String(id);
   const n = questions.length;
   const key = askKey(questions);
-  form.innerHTML = questions.map((q, i) => `<fieldset class="q" data-step="${i}"><legend>${esc(q.question)}${q.multiple || !q.options.length ? '' : ' <span class="muted">(un seul choix)</span>'}</legend>${
+  form.innerHTML = `<button type="button" class="q-fold" data-tip="Replier les questions" aria-label="Replier les questions">${CHEV_DOWN}</button>` +
+    `<button type="button" class="q-unfold" aria-label="Déplier les questions"><span class="q-unfold-title">Questions</span><span class="q-unfold-where"></span><span class="q-unfold-text"></span>${CHEV_UP}</button>` +
+    questions.map((q, i) => `<fieldset class="q" data-step="${i}"><legend>${esc(q.question)}${q.multiple || !q.options.length ? '' : ' <span class="muted">(un seul choix)</span>'}</legend>${
     q.options.map((o) => `<label class="q-opt"><input type="${q.multiple ? 'checkbox' : 'radio'}" name="q${i}" value="${esc(o)}"><span>${esc(o)}</span></label>`).join('')
   }<input type="text" class="q-other" name="other${i}" placeholder="${q.options.length ? 'Autre réponse ou précision…' : 'Votre réponse…'}"></fieldset>`).join('') +
     `<div class="q-actions"><button type="button" class="ghost q-skip">Ignorer</button><div class="q-steps" role="group">${questions.map((q, i) => `<button type="button" class="q-step" data-step="${i}" title="${esc(q.question)}">${i + 1}</button>`).join('<span class="q-link"></span>')}</div><div class="q-nav"><button type="button" class="ghost q-prev">${CHEV_LEFT}<span>Précédent</span></button><button type="submit" class="primary q-next"></button></div></div>`;
@@ -2993,7 +3804,10 @@ function showQuestionnaire(card: HTMLElement, id: number, questions: Question[])
     form.querySelectorAll<HTMLElement>('.q-link').forEach((l, i) => l.classList.toggle('done', i < step));
     form.querySelector<HTMLElement>('.q-steps')!.classList.toggle('hidden', n < 2);
     form.querySelector<HTMLElement>('.q-prev')!.classList.toggle('hidden', n < 2);
+    form.querySelector<HTMLElement>('.q-unfold-where')!.textContent = n > 1 ? `${step + 1}/${n}` : '';
+    form.querySelector<HTMLElement>('.q-unfold-text')!.textContent = questions[step].question;
     keep();
+    if (form.classList.contains('folded')) { fitComposer(); return; }
     (form.querySelector<HTMLElement>(`.q[data-step="${step}"] input:checked`) ?? form.querySelector<HTMLElement>(`.q[data-step="${step}"] input`))?.focus();
     fitComposer();
   };
@@ -3013,6 +3827,8 @@ function showQuestionnaire(card: HTMLElement, id: number, questions: Question[])
   form.onchange = keep;
   const send = (given: QuestionAnswer[] | null) => {
     askDrafts.delete(key);
+    foldedAsks.delete(key);
+    keepFolded();
     saveAskDraft(null);
     closeQuestionnaire();
     window.api.answer(id, given);
@@ -3020,12 +3836,26 @@ function showQuestionnaire(card: HTMLElement, id: number, questions: Question[])
   // (Enter, or the button: the next question, then sending on the last one)
   form.onsubmit = (e) => {
     e.preventDefault();
+    if (form.classList.contains('folded')) return;
     if (step < n - 1) go(step + 1);
     else send(answers());
   };
   form.querySelector<HTMLElement>('.q-prev')!.onclick = () => go(step - 1);
   form.querySelectorAll<HTMLElement>('.q-step').forEach((b) => { b.onclick = () => go(Number(b.dataset.step)); });
   form.querySelector<HTMLElement>('.q-skip')!.onclick = () => send(null);
+  // (folded: a bar with the question shown, to read the conversation above; unfolded where it was)
+  const fold = (folded: boolean) => {
+    form.classList.toggle('folded', folded);
+    if (folded) foldedAsks.add(key); else foldedAsks.delete(key);
+    keepFolded();
+    hideTip();
+    fitComposer();
+    if (folded) form.querySelector<HTMLElement>('.q-unfold')!.focus();
+    else (form.querySelector<HTMLElement>(`.q[data-step="${step}"] input:checked`) ?? form.querySelector<HTMLElement>(`.q[data-step="${step}"] input`))?.focus();
+  };
+  form.querySelector<HTMLElement>('.q-fold')!.onclick = () => fold(true);
+  form.querySelector<HTMLElement>('.q-unfold')!.onclick = () => fold(false);
+  form.classList.toggle('folded', foldedAsks.has(key));
   form.onkeydown = (e) => {
     // (Escape in a field: back to the previous question)
     if (e.key === 'Escape' && step > 0) { e.preventDefault(); go(step - 1); }
@@ -3080,6 +3910,8 @@ const SHORTCUTS: Record<string, Shortcut> = {
   swapDeck: { keys: ['e'], shift: true },
   showFiles: { keys: ['f'], shift: true },
   showGit: { keys: ['g'], shift: true },
+  showScripts: { keys: ['x'], shift: true },
+  showBrowser: { keys: ['b'], shift: true },
   toggleSidebar: { keys: ['s'], shift: true },
 };
 const shortcutText = ({ keys: [k], shift }: Shortcut) => MAC ? `${shift ? '⇧' : ''}⌘${k.toUpperCase()}` : `Ctrl+${shift ? 'Maj+' : ''}${k.toUpperCase()}`;
@@ -3100,6 +3932,8 @@ const projectActions: Record<string, (key: string) => unknown> = {
   swapDeck: () => swapOrShowDeck(),
   showFiles: () => showSection('files'),
   showGit: () => showSection('git'),
+  showScripts: () => showSection('scripts'),
+  showBrowser: () => (browserShown() ? closeBrowser() : openBrowser()),
   toggleSidebar: () => document.body.classList.toggle('no-sidebar'),
 };
 
@@ -3181,8 +4015,15 @@ $('sidebar').addEventListener('contextmenu', (e) => {
 // Right click on text: in a field, the usual editing (with the spelling
 // suggestions); on a selection of the conversation, copy and quote.
 const editKey = (k: string) => MAC ? `⌘${k}` : `Ctrl+${k}`;
+/** "Rechercher « … » sur Google": the selection, shortened in the label, searched in the browser. */
+function searchItem(text: string): MenuItem {
+  const q = text.trim().replace(/\s+/g, ' ');
+  const shown = q.length > 30 ? `${q.slice(0, 29)}…` : q;
+  return { glyph: 'search', label: `Rechercher « ${shown} » sur Google`, run: () => window.open(`https://www.google.com/search?q=${encodeURIComponent(q.slice(0, 2000))}`) };
+}
 window.api.onContextMenu((p) => {
   const f = p.editFlags || {};
+  const search: (MenuItem | '-')[] = p.selectionText?.trim() ? ['-', searchItem(p.selectionText)] : [];
   const editing: MenuItem[] = [
     { glyph: 'cut', label: 'Couper', kbd: editKey('X'), disabled: !f.canCut, run: () => window.api.edit('cut') },
     { glyph: 'copy', label: 'Copier', kbd: editKey('C'), disabled: !f.canCopy, run: () => window.api.edit('copy') },
@@ -3201,6 +4042,7 @@ window.api.onContextMenu((p) => {
       { glyph: 'undo', label: 'Annuler', kbd: editKey('Z'), disabled: !f.canUndo, run: () => window.api.edit('undo') },
       '-',
       ...editing,
+      ...search,
       '-',
       { glyph: 'selectAll', label: 'Tout sélectionner', kbd: editKey('A'), disabled: !f.canSelectAll, run: () => window.api.edit('selectAll') },
     ]);
@@ -3214,6 +4056,7 @@ window.api.onContextMenu((p) => {
   hideQuoteBtn();
   showContextMenu(p.x, p.y, null, [
     ...editing,
+    ...search,
     '-',
     { glyph: 'quote', label: 'Citer dans le message', kbd: '❝', disabled: !where && !inViewer, run: () => {
       if (range && inViewer) quoteViewer(range);
@@ -3560,9 +4403,10 @@ const BRANCH_ICON = '<svg class="proj-icon dot-icon" viewBox="0 0 12 12" aria-hi
 const SECTIONS = [
   { key: 'files', label: 'Fichiers', shortcut: 'showFiles', icon: '<svg class="proj-icon dot-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M1 3a1 1 0 0 1 1-1h2.6l1.2 1.3H10a1 1 0 0 1 1 1V9a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1z"/></svg>' },
   { key: 'git', label: 'Git', shortcut: 'showGit', icon: '<svg class="proj-icon dot-icon" viewBox="0 0 12 12" aria-hidden="true"><path class="line" d="M6 .9 11.1 6 6 11.1.9 6z" stroke-linejoin="round"/><path class="line" d="M4.3 3.6 6 5.3v2.6M6 5.3l1.9 1.9"/><circle cx="6" cy="8.1" r="1"/><circle cx="8" cy="7.3" r="1"/></svg>' },
+  { key: 'scripts', label: 'Scripts', shortcut: 'showScripts', icon: '<svg class="proj-icon dot-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M3.2 1.6v8.8L10.4 6z" stroke-linejoin="round"/></svg>' },
 ];
 let filesSection = 'files';
-try { if (localStorage.getItem('filesSection') === 'git') filesSection = 'git'; } catch {}
+try { const kept = localStorage.getItem('filesSection'); if (kept === 'git' || kept === 'scripts') filesSection = kept; } catch {}
 const sectionLabel = () => SECTIONS.find((s) => s.key === filesSection)!.label;
 function renderDeck() {
   const [front, back] = filesInFront ? [$('filesBar'), $('sidebar')] : [$('sidebar'), $('filesBar')];
@@ -3628,9 +4472,15 @@ const CATEGORIES = [
 // (the conversation shown stays where it is: its text is a draft once the user leaves it)
 // Two conversations side by side make one card, in the most pressing of their two places.
 const PRIORITY = ['waiting', 'failed', 'busy', 'sleeping', 'done', 'drafts', 'archived'];
-const category = (c: ConversationSummary) => c.draft ? 'drafts' : c.approvals ? 'waiting' : c.sleeping ? 'sleeping' : c.running ? 'busy' : c.failed ? 'failed' : c.unread || c.finished ? 'done' : 'archived';
-let collapsedCategories = new Set<string>();
-try { collapsedCategories = new Set(JSON.parse(localStorage.getItem('collapsedCategories') || '[]') as string[]); } catch {}
+// (read, it stays with the finished ones for a day after its last activity, then is archived)
+const ARCHIVE_AFTER = 24 * 3600_000;
+const category = (c: ConversationSummary) => c.draft ? 'drafts' : c.approvals ? 'waiting' : c.sleeping ? 'sleeping' : c.running ? 'busy' : c.failed ? 'failed'
+  : c.unread || c.finished || Date.now() - c.updatedAt <= ARCHIVE_AFTER ? 'done' : 'archived';
+// (the archived ones folded at each launch; opened, they stay so until Poney quits)
+const collapsedCategories = new Set<string>(['archived']);
+try { localStorage.removeItem('collapsedCategories'); } catch {} // (it was kept across launches)
+// A conversation crosses its day of inactivity with nothing happening: the list is drawn again now and then.
+setInterval(() => { if (!document.hidden) refreshConversations(); }, 5 * 60_000);
 const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() || p;
 
 // ---------- projects: the one whose conversations are listed ----------
@@ -3970,7 +4820,6 @@ async function refreshConversations({ slide = 0 } = {}) {
     if (cat.foldable) {
       li.querySelector<HTMLElement>('.group-head')!.onclick = () => {
         if (collapsedCategories.has(cat.key)) collapsedCategories.delete(cat.key); else collapsedCategories.add(cat.key);
-        try { localStorage.setItem('collapsedCategories', JSON.stringify([...collapsedCategories])); } catch {}
         refreshConversations();
       };
     }
@@ -4027,6 +4876,7 @@ const newConversationHere = (key = defaultProject()) => newConversationIn(key ==
 
 /** A new conversation in a project folder, or outside any project (dir null). */
 async function newConversationIn(dir: string | null, { keepText = false } = {}) {
+  if (!leavePanel()) return false; // (a new conversation: no panel yet)
   rememberScroll(); // (the conversation shown goes on in the background)
   // (only another project for the page of a new conversation: what is typed follows)
   const text = keepText ? input.value : '';
@@ -4229,7 +5079,8 @@ function showSession(view: SessionView) {
   for (const req of view.approvals || []) onApproval(req);
   // A questionnaire left unanswered when the app was closed: asked again, where it was left.
   const lastAsk = view.events.findLast((e): e is EventOf<'action_start'> => e.type === 'action_start' && !e.agentId);
-  if (!view.running && !view.approvals?.length && lastAsk?.tool === 'ask' && !view.events.some((e) => e.type === 'action_end' && e.id === lastAsk.id && !e.agentId)) {
+  // (Poney's harness only: Claude and Antigravity cannot be resumed from an action)
+  if (!view.running && !view.approvals?.length && lastAsk?.tool === 'ask' && !external(view.settings.active?.choice ?? undefined) && !view.events.some((e) => e.type === 'action_end' && e.id === lastAsk.id && !e.agentId)) {
     void resumeFromAction(lastAsk.id, { ask: false });
   }
   setInput(view.draft || '');
@@ -4238,9 +5089,52 @@ function showSession(view: SessionView) {
   transcript.scrollTop = typeof pos === 'number' ? pos : transcript.scrollHeight;
 }
 
+// Each conversation keeps its side panel: what it showed (its files, a sub-agent, a diff) leaves
+// with it, and comes back when it is shown again. (Not in a split view: the panel floats over a pane there.)
+type KeptPanel =
+  | { kind: 'files'; tabs: string[]; shown: string; scroll: number }
+  | { kind: 'agent'; id: number }
+  | { kind: 'diff'; file: Pick<GitFile, 'path' | 'oldPath'>; staged: boolean }
+  | { kind: 'browser' };
+const keptPanels = new Map<string, KeptPanel>();
+/** The panel of the conversation left: kept, then closed. False: a file being edited stays (the user said so). */
+function leavePanel(): boolean {
+  if (split) return true;
+  const key = sessionOf(pane);
+  if (!leaveEditor(null)) return false;
+  const viewerShown = !$('viewer').classList.contains('hidden') && openPath;
+  const kept: KeptPanel | null = browserShown() ? { kind: 'browser' } : viewerShown ? { kind: 'files', tabs: viewerTabs.map((t) => t.path), shown: openPath!, scroll: $('viewerBody').scrollTop }
+    : shownAgent() !== null ? { kind: 'agent', id: shownAgent()! }
+      : diffFile ? { kind: 'diff', file: { path: diffFile.path, oldPath: diffFile.oldPath }, staged: diffFile.staged }
+        : null;
+  if (key) {
+    if (kept) keptPanels.set(key, kept);
+    else keptPanels.delete(key);
+  }
+  closeViewer();
+  closeAgentPanel();
+  closeDiffPanel();
+  if (liveBubble) closeLivePanel();
+  closeBrowser();
+  return true;
+}
+/** The panel the conversation shown had when it was left. */
+async function restorePanel(key: string | null) {
+  const kept = !split && key ? keptPanels.get(key) : undefined;
+  if (!kept) return;
+  if (kept.kind === 'agent') return openAgentPanel(kept.id);
+  if (kept.kind === 'browser') return openBrowser({ key: key! });
+  if (kept.kind === 'diff') return openDiff({ ...kept.file, status: '' }, kept.staged);
+  for (const path of kept.tabs) await openFile(path, { tab: true });
+  if (openPath !== kept.shown) await openFile(kept.shown);
+  $('viewerBody').scrollTop = kept.scroll;
+}
+
 async function openConversation(id: string) {
+  setTextMode(false); // (a conversation chosen: back to it)
   const there = shownPanes().find((p) => sessionOf(p) === id);
   if (there) return void focusPane(there); // (already shown)
+  if (!leavePanel()) return false;
   rememberScroll(); // (the conversation shown goes on in the background)
   await flushDraft();
   let view;
@@ -4259,6 +5153,7 @@ async function openConversation(id: string) {
   } else if (openPath?.startsWith('.poney/')) closeViewer(); // (the other conversation's private folder)
   refreshTree(); // (each conversation has its own private folder)
   showSession(view);
+  void restorePanel(id);
   clearAlerts(id);
   rememberProject();
   refreshConversations();
@@ -4596,7 +5491,7 @@ chats.addEventListener('drop', (e) => {
 
 // The side panels, in a split view: over one pane, the one not focused when they open, the
 // one of the project of the file they show, or the one they were dragged over (by their head).
-const SIDE_PANELS = ['viewer', 'agentPanel', 'diffPanel', 'livePanel'].map((id) => $(id));
+const SIDE_PANELS = ['viewer', 'agentPanel', 'diffPanel', 'livePanel', 'browserPanel'].map((id) => $(id));
 const layout = document.querySelector<HTMLElement>('.layout')!;
 function placePanels() {
   if (!split) return;
@@ -4889,6 +5784,7 @@ async function refreshTree() {
   listedDir = viewDir();
   renderFilesHead();
   refreshGit();
+  refreshScripts();
   if (!viewDir()) {
     $('fileTree').innerHTML = '';
     return;
@@ -4898,7 +5794,7 @@ async function refreshTree() {
   renderTabs();
   await renderDir('.', $('fileTree'));
 }
-$<HTMLButtonElement>('refreshFiles').onclick = () => filesSection === 'git' ? refreshGit({ force: true }) : refreshTree();
+$<HTMLButtonElement>('refreshFiles').onclick = () => filesSection === 'git' ? refreshGit({ force: true }) : filesSection === 'scripts' ? refreshScripts() : refreshTree();
 
 // ---------- the sections of the second card: the files and Git ----------
 function renderFilesHead() {
@@ -4994,6 +5890,7 @@ function renderSection() {
   $<HTMLButtonElement>('sectionPicker').querySelector<HTMLElement>('.picker-name')!.textContent = sectionLabel();
   $('filesPane').classList.toggle('hidden', filesSection !== 'files');
   $('gitPane').classList.toggle('hidden', filesSection !== 'git');
+  $('scriptsPane').classList.toggle('hidden', filesSection !== 'scripts');
   const dots = $('sectionDots');
   dots.innerHTML = '';
   for (const s of SECTIONS) {
@@ -5012,11 +5909,12 @@ function setSection(key: string, dir = Math.sign(SECTIONS.findIndex((s) => s.key
   try { localStorage.setItem('filesSection', key); } catch {}
   renderSection();
   renderFilesHead();
-  const pane = $(key === 'git' ? 'gitPane' : 'filesPane');
+  const pane = $(key === 'git' ? 'gitPane' : key === 'scripts' ? 'scriptsPane' : 'filesPane');
   pane.classList.remove('slide-next', 'slide-prev');
   void pane.offsetWidth; // (changed again during the animation: it starts over)
   pane.classList.add(dir > 0 ? 'slide-next' : 'slide-prev');
   refreshGit();
+  refreshScripts();
 }
 /** From anywhere: the card of the files in front, at this section. */
 function showSection(key: string) {
@@ -5050,6 +5948,158 @@ $<HTMLButtonElement>('sectionPicker').onclick = (e) => {
 $('sectionMenu').onclick = (e) => e.stopPropagation();
 document.addEventListener('click', closeSectionMenu);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSectionMenu(); });
+
+// ---------- Scripts ----------
+// The scripts of the project's package.json, above; below, the processes they started, in
+// any project: a server runs until it is stopped, a task until it ends. One is selected:
+// its output under the list, following its end.
+let scriptsInfo: ProjectScripts | null = null;
+let procs: ScriptProcess[] = [];
+let shownProc: number | null = null;
+let procLog = '';
+let scriptsRefresh = 0;
+let scriptError = '';
+const PLAY_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.4 2v8L10 6z" fill="currentColor"/></svg>';
+const STOP_SQUARE = '<svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2.6" y="2.6" width="6.8" height="6.8" rx="1.3" fill="currentColor"/></svg>';
+const SCRIPT_SERVER_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><rect x="1.5" y="2" width="9" height="3.3" rx="1"/><rect x="1.5" y="6.7" width="9" height="3.3" rx="1"/><circle cx="3.6" cy="3.65" r=".55" class="dot"/><circle cx="3.6" cy="8.35" r=".55" class="dot"/></svg>';
+const TASK_ICON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2 3.2 4.8 6 2 8.8M6 9h4"/></svg>'; // (a prompt: run once)
+const PROC_STATES: Record<ScriptProcess['state'], string> = { running: 'en cours', stopping: 'arrêt…', done: 'terminé', failed: 'échec', stopped: 'arrêté' };
+
+async function refreshScripts() {
+  if (filesSection !== 'scripts') return;
+  const run = ++scriptsRefresh;
+  const [info, list] = await Promise.all([window.api.scriptsList().catch(() => null), window.api.scriptProcesses().catch(() => [])]);
+  if (run !== scriptsRefresh) return;
+  scriptsInfo = info;
+  procs = list;
+  renderScripts();
+}
+window.api.onScriptsChanged(async () => {
+  procs = await window.api.scriptProcesses().catch(() => procs);
+  if (shownProc !== null && !procs.some((p) => p.id === shownProc)) { shownProc = null; procLog = ''; }
+  if (filesSection === 'scripts') renderScripts();
+});
+window.api.onScriptOutput(({ id, text }) => {
+  if (id !== shownProc) return;
+  procLog = (procLog + text).slice(-400_000);
+  appendLog(text);
+});
+
+const isLive = (p: ScriptProcess) => p.state === 'running' || p.state === 'stopping';
+/** The process started from this script of the project shown, running or the last one. */
+const procOf = (name: string) => procs.filter((p) => p.dir === scriptsInfo?.dir && p.name === name).at(-1);
+
+function renderScripts() {
+  const pane = $('scriptsPane');
+  const top = pane.querySelector<HTMLElement>('.scripts-top')!;
+  const info = scriptsInfo;
+  if (!info?.found) {
+    top.replaceChildren(div('git-empty muted', viewOff() || !viewDir() ? 'Aucun projet affiché.' : 'Pas de package.json dans ce projet.'));
+  } else {
+    const group = div('group scripts-group');
+    group.innerHTML = '<div class="group-head"><span class="name">Scripts</span><span class="count"></span><span class="spacer-row"></span><span class="scripts-manager"></span></div><ul class="list tree"></ul>';
+    group.querySelector<HTMLElement>('.count')!.textContent = String(info.scripts.length);
+    group.querySelector<HTMLElement>('.scripts-manager')!.textContent = info.manager;
+    const ul = group.querySelector<HTMLElement>('.list')!;
+    for (const sc of info.scripts) ul.appendChild(scriptRow(sc));
+    const items: HTMLElement[] = [];
+    if (info.error || scriptError) items.push(div('git-error', esc(info.error || scriptError)));
+    if (!info.scripts.length && !info.error) items.push(div('git-empty muted', 'Aucun script dans le package.json.'));
+    top.replaceChildren(...items, group);
+  }
+  pane.querySelector<HTMLElement>('.procs-head .count')!.textContent = procs.length ? String(procs.length) : '';
+  const list = pane.querySelector<HTMLElement>('.procs-list')!;
+  list.replaceChildren(...(procs.length ? [...procs].reverse().map(procRow) : [div('git-none muted', 'Aucun processus lancé.')]));
+  const log = pane.querySelector<HTMLElement>('.proc-log')!;
+  log.classList.toggle('hidden', shownProc === null);
+}
+
+function scriptRow(sc: ProjectScript) {
+  const li = document.createElement('li');
+  const p = procOf(sc.name);
+  const live = p && isLive(p);
+  const node = li.appendChild(div(`node script-row ${sc.kind}${live ? ' live' : ''}${p && p.id === shownProc ? ' active' : ''}`));
+  node.innerHTML = `<span class="script-kind">${sc.kind === 'server' ? SCRIPT_SERVER_ICON : TASK_ICON}</span><span class="name"></span><span class="script-cmd"></span><button type="button" class="script-act"></button>`;
+  node.querySelector<HTMLElement>('.name')!.textContent = sc.name;
+  node.querySelector<HTMLElement>('.script-cmd')!.textContent = sc.command;
+  node.dataset.tip = `${sc.kind === 'server' ? 'Serveur : tourne jusqu’à ce qu’on l’arrête' : 'Tâche : s’arrête d’elle-même'}\n${sc.command}`;
+  node.dataset.tipSide = '';
+  const act = node.querySelector<HTMLButtonElement>('.script-act')!;
+  act.innerHTML = live ? STOP_SQUARE : PLAY_ICON;
+  act.classList.toggle('stop', Boolean(live));
+  act.disabled = p?.state === 'stopping';
+  act.setAttribute('aria-label', live ? `Arrêter ${sc.name}` : `Lancer ${sc.name}`);
+  act.dataset.tip = live ? 'Arrêter' : 'Lancer';
+  act.onclick = (e) => {
+    e.stopPropagation();
+    if (live && p) void window.api.stopScript(p.id);
+    else void runScript(sc.name);
+  };
+  // (the row: its process's output, if it has one; else it is run)
+  node.onclick = () => (p ? showProc(p.id) : runScript(sc.name));
+  return li;
+}
+
+async function runScript(name: string) {
+  scriptError = '';
+  try {
+    const id = await window.api.runScript(name);
+    procs = await window.api.scriptProcesses();
+    await showProc(id);
+  } catch (e) {
+    scriptError = errorText(e);
+    renderScripts();
+  }
+}
+
+function procRow(p: ScriptProcess) {
+  const li = document.createElement('li');
+  const node = li.appendChild(div(`node proc-row ${p.state}${p.id === shownProc ? ' active' : ''}`));
+  const here = p.dir === scriptsInfo?.dir;
+  node.innerHTML = `<span class="proc-dot"></span><span class="name"></span><span class="proc-where"></span><span class="spacer-row"></span>${p.url ? '<button type="button" class="proc-url"></button>' : ''}<span class="proc-state"></span><button type="button" class="script-act"></button>`;
+  node.querySelector<HTMLElement>('.name')!.textContent = p.name;
+  node.querySelector<HTMLElement>('.proc-where')!.textContent = here ? '' : projectLabel(p.dir);
+  const state = node.querySelector<HTMLElement>('.proc-state')!;
+  state.textContent = p.state === 'failed' && p.code !== null ? `code ${p.code}` : p.state === 'running' && p.url ? '' : PROC_STATES[p.state]; // (a server with its address: the dot says it runs)
+  const ended = p.endedAt ? ` (${fmtDuration(p.endedAt - p.startedAt)})` : '';
+  node.dataset.tip = `${p.name} · ${projectLabel(p.dir)}\n${p.command}\n${PROC_STATES[p.state]}${p.code !== null ? `, code ${p.code}` : ''}${ended}`;
+  node.dataset.tipSide = '';
+  if (p.url) {
+    const url = node.querySelector<HTMLButtonElement>('.proc-url')!;
+    url.textContent = p.url.replace(/^https?:\/\//, '').replace(/\/$/, '');
+    url.dataset.tip = `Ouvrir ${p.url} dans le navigateur de Poney (⌥ clic : celui du système)`;
+    url.onclick = (e) => { e.stopPropagation(); if (e.altKey) void window.api.openScriptUrl(p.url!); else openBrowser({ url: p.url! }); };
+  }
+  const act = node.querySelector<HTMLButtonElement>('.script-act')!;
+  const live = isLive(p);
+  act.innerHTML = live ? STOP_SQUARE : '✕';
+  act.classList.toggle('stop', live);
+  act.disabled = p.state === 'stopping';
+  act.dataset.tip = live ? 'Arrêter' : 'Retirer de la liste';
+  act.onclick = (e) => { e.stopPropagation(); void (live ? window.api.stopScript(p.id) : window.api.dismissScript(p.id)); };
+  node.onclick = () => showProc(p.id === shownProc ? null : p.id);
+  return li;
+}
+
+/** A process's output under the list (another click on it hides it). */
+async function showProc(id: number | null) {
+  shownProc = id;
+  procLog = id === null ? '' : await window.api.scriptLog(id).catch(() => '');
+  if (shownProc !== id) return;
+  renderScripts();
+  const log = $('scriptsPane').querySelector<HTMLElement>('.proc-log')!;
+  log.textContent = procLog || (id === null ? '' : 'Aucune sortie pour l’instant.');
+  log.scrollTop = log.scrollHeight;
+}
+/** What it writes, added at the end: followed if the end was shown. */
+function appendLog(text: string) {
+  const log = $('scriptsPane').querySelector<HTMLElement>('.proc-log')!;
+  const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 30;
+  if (log.textContent === 'Aucune sortie pour l’instant.') log.textContent = '';
+  log.append(text);
+  if (log.textContent!.length > 450_000) log.textContent = procLog; // (the beginning goes)
+  if (atEnd) log.scrollTop = log.scrollHeight;
+}
 
 // ---------- Git ----------
 const FETCH_EVERY_MS = 5 * 60 * 1000;
@@ -5460,7 +6510,8 @@ function viewing(): Viewing | null {
 
 // ---------- the viewer's tabs: a middle click opens a file beside the one shown ----------
 /** The files open in the viewer (a bar shows from two), each read through its pane. */
-let viewerTabs: { path: string; pane: Pane | null; scroll: number; dir: string | null; state?: string }[] = [];
+// (previewed: its link's lines are marked, but the formatted view was asked for all the same)
+let viewerTabs: { path: string; pane: Pane | null; scroll: number; dir: string | null; state?: string; lines?: Lines; previewed?: boolean }[] = [];
 
 function renderTabs() {
   const bar = $('viewerTabs');
@@ -5525,7 +6576,8 @@ function closeViewer() {
 }
 
 /** Opens a file in the viewer: in place of the one shown, or in a tab of its own beside it. */
-async function openFile(rel: string, { keepScroll = false, over, tab = false, edit = false }: { keepScroll?: boolean; over?: Pane; tab?: boolean; edit?: boolean } = {}) {
+async function openFile(rel: string, { keepScroll = false, over, tab = false, edit = false, lines: marked, link = false }: { keepScroll?: boolean; over?: Pane; tab?: boolean; edit?: boolean; lines?: Lines; link?: boolean } = {}) {
+  if (inTextMode() && !keepScroll) return void tmOpen(rel); // (the text mode works on the files: opened there)
   if (!leaveEditor(rel)) return;
   const body = $('viewerBody');
   const shown = $('viewer').classList.contains('hidden') ? null : openPath;
@@ -5533,6 +6585,7 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
   if (current && rel !== shown) current.scroll = body.scrollTop;
   const existing = shown ? viewerTabs.find((t) => t.path === rel) : undefined;
   const scroll = keepScroll && rel === shown ? body.scrollTop : rel === shown ? 0 : existing?.scroll ?? 0;
+  const marks = link ? marked : marked ?? existing?.lines; // (a tab shown again: the lines of its link still marked; a link, its own lines or none)
   if (existing && !over) viewerPane = existing.pane; // (a tab of the other project stays read there)
   else if (rel !== shown || over) {
     viewerPane = paneOfFolder() ?? focused;
@@ -5549,10 +6602,13 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
   if (f.path !== openPath) viewerSelection = null;
   openPath = f.path;
   const dir = inPane(viewerPane ?? focused, activeDir);
-  const entry = { path: f.path, pane: viewerPane, scroll, dir, state: dir === listedDir ? treeStates[f.path] : undefined };
+  const entry = { path: f.path, pane: viewerPane, scroll, dir, state: dir === listedDir ? treeStates[f.path] : undefined, lines: marks };
   const at = viewerTabs.findIndex((t) => t.path === f.path);
   const from = viewerTabs.findIndex((t) => t.path === shown);
-  if (at >= 0) viewerTabs[at].pane = viewerPane;
+  if (at >= 0) {
+    viewerTabs[at].pane = viewerPane;
+    if (marked || link) { viewerTabs[at].lines = marked; viewerTabs[at].previewed = false; } // (a link followed again: its lines, or none)
+  }
   else if (from < 0) viewerTabs = [entry];
   else if (tab) viewerTabs.splice(from + 1, 0, entry);
   else viewerTabs[from] = entry; // (a click replaces the file shown)
@@ -5561,12 +6617,14 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
   if (liveBubble) closeLivePanel();
   closeDiffPanel();
   $('viewer').classList.remove('hidden');
-  $('viewerPath').textContent = `\u200e${f.path}`; // (the mark keeps a leading dot first in the right-to-left line)
-  $('viewerPath').title = f.path;
-  if (f.path !== shown) showOpeners(f.path);
+  const outside = f.kind !== 'error' && Boolean(f.outside);
+  $('viewerPath').textContent = `\u200e${outside ? shortPath(f.path) : f.path}`; // (the mark keeps a leading dot first in the right-to-left line)
+  $('viewerPath').title = outside ? `${f.path} — hors du projet, en lecture seule` : f.path;
+  $('viewer').classList.toggle('outside', outside); // (no editing, no opening: only its folder)
+  if (f.path !== shown && !outside) showOpeners(f.path);
   document.querySelectorAll<HTMLElement>('.tree .node').forEach((n) => n.classList.toggle('active', n.dataset.path === f.path));
 
-  const editable = f.kind === 'text' && !f.truncated;
+  const editable = f.kind === 'text' && !f.truncated && !outside;
   $<HTMLButtonElement>('viewerEdit').classList.toggle('hidden', !editable);
   if (editor?.path === f.path) return; // (being edited: the text typed stays, the file on disk is not drawn over it)
   showEditing(false);
@@ -5574,7 +6632,8 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
   const markdownFile = f.kind === 'text' && /\.(md|markdown|mdx)$/i.test(f.path);
   const proseFile = f.kind === 'text' && /\.txt$/i.test(f.path);
   $<HTMLButtonElement>('viewerMode').classList.toggle('hidden', !markdownFile && !proseFile);
-  if ((markdownFile || proseFile) && f.kind === 'text' && mdView === 'preview') {
+  const previewed = viewerTabs.find((t) => t.path === f.path)?.previewed;
+  if ((markdownFile || proseFile) && f.kind === 'text' && mdView === 'preview' && (!marks || previewed)) { // (lines asked: the code, numbered, until Aperçu)
     $<HTMLButtonElement>('viewerMode').textContent = 'Code';
     $('viewerInfo').textContent = `${f.content.split('\n').length} lignes · ${formatSize(f.size)}${f.truncated ? ' · tronqué' : ''}`;
     if (markdownFile) showDocument(body, f);
@@ -5594,6 +6653,10 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
     body.innerHTML = '<div class="code-view"><div class="gutter"></div><pre><code class="hljs"></code></pre></div>';
     body.querySelector<HTMLElement>('.gutter')!.textContent = lines.map((_, i) => i + 1).join('\n');
     body.querySelector<HTMLElement>('code')!.innerHTML = html;
+    if (marks && marks.from <= lines.length) {
+      markLines(body, marks);
+      if (marked && !keepScroll) return; // (brought into view; else the tab's own scroll)
+    }
   } else if (f.kind === 'image') {
     $('viewerInfo').textContent = formatSize(f.size);
     body.innerHTML = '';
@@ -5607,6 +6670,17 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
     body.innerHTML = `<div class="center">${esc(msg)}</div>`;
   }
   body.scrollTop = scroll;
+}
+
+/** The lines a link points at: marked, and brought to the upper third of the viewer. */
+function markLines(body: HTMLElement, { from, to }: Lines) {
+  const pre = body.querySelector<HTMLElement>('.code-view pre')!;
+  const height = parseFloat(getComputedStyle(pre).lineHeight) || 20;
+  const top = pre.offsetTop + parseFloat(getComputedStyle(pre).paddingTop) + (from - 1) * height;
+  const mark = body.querySelector('.code-view')!.appendChild(div('line-mark'));
+  mark.style.top = `${top}px`;
+  mark.style.height = `${(to - from + 1) * height}px`;
+  body.scrollTop = Math.max(0, top - body.clientHeight / 3);
 }
 
 // ---------- editing a text file in the viewer ----------
@@ -5677,7 +6751,11 @@ $<HTMLButtonElement>('viewerCancel').onclick = () => {
 let mdView = 'preview';
 try { mdView = localStorage.getItem('mdView') || 'preview'; } catch {}
 $<HTMLButtonElement>('viewerMode').onclick = () => {
-  mdView = mdView === 'preview' ? 'code' : 'preview';
+  // (from what is shown, not the setting: a link's lines show the code whatever the setting is)
+  const toPreview = $<HTMLButtonElement>('viewerMode').textContent === 'Aperçu';
+  mdView = toPreview ? 'preview' : 'code';
+  const tab = viewerTabs.find((t) => t.path === openPath);
+  if (tab) tab.previewed = toPreview;
   try { localStorage.setItem('mdView', mdView); } catch {}
   if (openPath) openFile(openPath);
 };
@@ -6164,13 +7242,62 @@ function bindPane(p: Pane) {
 }
 for (const p of panes) inPane(p, () => bindPane(p));
 
+// ---------- the side panel's width ----------
+// Its left edge drags to widen or narrow it (a double click: back to the default); the width is
+// kept, for every panel (a file, a sub-agent, a diff). Not in a split view: it covers one pane there.
+const PANEL_MIN = 360;
+function setPanelWidth(px: number | null) {
+  if (px === null) document.body.style.removeProperty('--panel-w');
+  else document.body.style.setProperty('--panel-w', `${Math.round(px)}px`);
+}
+try {
+  const kept = Number(localStorage.getItem('panelWidth'));
+  if (kept >= PANEL_MIN) setPanelWidth(kept);
+} catch {}
+for (const panel of document.querySelectorAll<HTMLElement>('.viewer')) {
+  const grip = panel.appendChild(div('panel-resizer'));
+  grip.setAttribute('aria-hidden', 'true');
+  grip.title = 'Glisser pour redimensionner (double-clic : taille par défaut)';
+  grip.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || document.body.classList.contains('split')) return;
+    e.preventDefault();
+    grip.setPointerCapture(e.pointerId);
+    const { right, width } = panel.getBoundingClientRect();
+    // (at most what the conversations can give: they keep their own minimum width)
+    const chats = $('chats');
+    const most = width + chats.offsetWidth - (parseFloat(getComputedStyle(chats).minWidth) || 0);
+    document.body.classList.add('panel-resizing');
+    const move = (ev: PointerEvent) => setPanelWidth(Math.max(PANEL_MIN, Math.min(right - ev.clientX, most)));
+    const up = () => {
+      grip.removeEventListener('pointermove', move);
+      document.body.classList.remove('panel-resizing');
+      try { localStorage.setItem('panelWidth', String(panel.getBoundingClientRect().width)); } catch {}
+    };
+    grip.addEventListener('pointermove', move);
+    grip.addEventListener('pointerup', up, { once: true });
+    grip.addEventListener('pointercancel', up, { once: true });
+  });
+  grip.addEventListener('dblclick', () => {
+    setPanelWidth(null);
+    try { localStorage.removeItem('panelWidth'); } catch {}
+  });
+}
+
 // ---------- init ----------
 document.body.classList.add(`platform-${window.api.platform}`);
+/** The splash fades out, then goes. */
+function hideSplash() {
+  const splash = document.getElementById('splash');
+  if (!splash || splash.classList.contains('gone')) return;
+  splash.classList.add('gone');
+  setTimeout(() => splash.remove(), 300);
+}
+setTimeout(hideSplash, 15000); // (an init that failed: the interface all the same)
 settings = await window.api.getSettings();
 renderSettings();
 refreshModels();
-refreshConversations();
-refreshTree();
+const listed = refreshConversations();
+const tree = refreshTree();
 refreshPromptBadge();
 refreshGauge();
 // Window reloaded (after a crash) while a conversation was open: draw it again.
@@ -6206,3 +7333,7 @@ else {
   if (pr) await showPair(pr);
 }
 input.focus();
+// The splash goes once the conversations and the files are drawn: never an empty interface.
+await Promise.all([listed, tree]).catch(() => {});
+hideSplash();
+void window.api.appReady();

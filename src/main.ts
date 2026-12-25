@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Notification, ipcMain, dialog, safeStorage, shell, nativeImage, nativeTheme } from 'electron';
+import { app, BrowserWindow, Menu, Notification, ipcMain, dialog, safeStorage, shell, nativeImage, nativeTheme, screen, clipboard, session as electronSession } from 'electron';
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -9,7 +9,7 @@ import { loadSkills, skillDirs } from './agent/skills.ts';
 import { askStarted, draftTip } from './agent/ask.ts';
 import { AntigravityAgent, agyModels, agyUsage, agyUsageGroups, findAgy, type AgyUsage } from './agent/antigravity.ts';
 import { ClaudeAgent, findClaude, claudeAuth, claudeEnv, machineClaudeDir, claudeLogin, claudeModels, claudeUsage, linkUserSettings } from './agent/claude.ts';
-import { listModels, lmStudioModels, setInferenceService } from './agent/llm.ts';
+import { listModels, lmStudioModels, setInferenceService, streamChat } from './agent/llm.ts';
 import { ModelEngine } from './engine/engine.ts';
 import { ENGINE_BUILD, engineSupported, installEngine, installedEngine } from './engine/install.ts';
 import { scanModels, sameModelFile } from './engine/models.ts';
@@ -22,12 +22,17 @@ import { IGNORED_DIRS, resolveInside } from './agent/tools.ts';
 import { projectFiles } from './agent/codesearch.ts';
 import { credentialEnv, gitClone, type RemoteToken, gitFileStates, gitBranches, gitSwitch, gitCreateBranch, createGithubRepo, findGh, GITHUB_TOKEN_PAGE, gitChangeRemote, githubAccount, gitStatus, gitConnect, gitDiff, gitFetch, gitRemote, gitRemoveRemote, gitSync, readyGh } from './git.ts';
 import { migrateLegacy, rebuildHistory, rebuildForAction, recapOf } from './agent/rebuild.ts';
+import { ScriptRunner, readScripts } from './scripts.ts';
+import { ElectronBrowsers, BROWSER_PARTITION } from './browser.ts';
+import { startBrowserServer, type BrowserServer } from './browser-mcp.ts';
 import { checkTor, torStatus, newCircuits, findTorProxy, requireTor, proxyEnv } from './agent/tor.ts';
 import { errorMessage, isBoolean, isNumber, isRecord, isString, isStringArray, list, parseJson, rec, str } from './unknown.ts';
-import type { AntigravityStatus, AppAlert, Args, Channel, ClaudeAccount, ClaudeUsage, Reply, SessionView } from './ipc.ts';
+import type { AntigravityStatus, AppAlert, Args, Channel, ClaudeAccount, ClaudeUsage, CompletionPiece, Reply, SessionView } from './ipc.ts';
 import type { AgentEvent, ApprovalAnswer, ApprovalRequest, AskDraft, Choice, ConversationFile, ConversationPair, ProjectIcon, Provider, PublicSettings, Settings, ToolArgs, Viewing } from './types.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+// A window hidden behind others still draws: a harness captures the browser panel's page while the user is elsewhere.
+app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 
 // Apps launched from Finder get a minimal PATH; borrow the login shell's so
 // that python, node (nvm), cargo... are found by the agent's commands.
@@ -234,7 +239,7 @@ class Session {
         else alertUser(this, 'approval', `Autorisation demandée${req.agentTitle ? ` (${req.agentTitle})` : ''} : ${req.command ?? req.tool}`);
       });
       const onEvent = (ev: AgentEvent) => this.onEvent(ev);
-      if (harness === 'antigravity') this.agent = new AntigravityAgent({ cwd: this.cwd, executable: findAgy(), skillsDir: userSkills(), attachDir: scratchOf(this.key) }).on('event', onEvent);
+      if (harness === 'antigravity') this.agent = new AntigravityAgent({ cwd: this.cwd, executable: findAgy(), skillsDir: userSkills(), attachDir: scratchOf(this.key), approve }).on('event', onEvent);
       else if (harness === 'claude') this.agent = new ClaudeAgent({ cwd: this.cwd, executable: findClaude(), configDir: claudeDirOf(claudeAccountOf(this.choice)), approve, skillsDir: userSkills(), attachDir: scratchOf(this.key) }).on('event', onEvent);
       else {
         this.agent = new Agent({
@@ -269,6 +274,7 @@ class Session {
       this.agent.choice = this.choice;
       this.agent.executable = findAgy();
       this.agent.autoSkills = settings.config.autoSkills;
+      this.agent.browser = settings.config.agyBrowser ? browserServer?.endpoint(this.key) ?? null : null;
     }
     if (this.agent.harness === 'claude') {
       this.agent.choice = this.choice;
@@ -276,6 +282,7 @@ class Session {
       this.agent.accountDirs = settings.providers.filter((p) => p.type === 'claude').map((p) => claudeDirOf(p.id) ?? machineClaudeDir());
       if (this.agent.configDir) linkUserSettings(this.agent.configDir); // (what the user added since)
       this.agent.autoSkills = settings.config.autoSkills;
+      this.agent.browser = browserServer?.endpoint(this.key) ?? null; // (the conversation's own page of the browser panel)
     }
   }
 
@@ -594,8 +601,16 @@ function handle<C extends Channel>(channel: C, guards: Guards<Args<C>>, fn: (...
 }
 
 handle('settings:get', [], () => publicSettings());
-handle('settings:setConfig', [isObject], (patch) => {
+handle('settings:setConfig', [isObject], async (patch) => {
+  const agyBefore = settings.config.agyBrowser;
   settings.config = { ...settings.config, ...patch };
+  if (settings.config.agyBrowser !== agyBefore) {
+    try { await syncAgyBrowser(); } catch (e) {
+      settings.config.agyBrowser = agyBefore;
+      saveSettings();
+      throw new Error(`Antigravity n’a pas pu être configuré : ${errorMessage(e)}`);
+    }
+  }
   saveSettings();
   nativeTheme.themeSource = settings.config.theme;
   for (const s of sessions.values()) if (s.agent) s.applyConfig();
@@ -729,6 +744,40 @@ handle('providers:remove', [isString], async (id) => {
   claudeInfo.delete(id);
   return changeProviders(removeProvider(settings.providers, id));
 });
+// ---------- the text mode: a local model continues a text ----------
+const completions = new Map<number, AbortController>();
+let lastCompletion = 0;
+handle('completion:start', [isString, isString, isString, isNumber, isString, isStringArray], (prompt, providerId, model, maxTokens, suffix, stops) => {
+  const provider = settings.providers.find((p) => p.id === providerId);
+  const why = unavailable(provider);
+  if (why || !provider) throw new Error(why ?? 'Fournisseur introuvable.');
+  if (provider.type === 'claude' || provider.type === 'antigravity') throw new Error('Le mode texte n’utilise que les modèles locaux.');
+  const id = ++lastCompletion;
+  const stop = new AbortController();
+  completions.set(id, stop);
+  const config = modelConfig(settings.config, provider, model, settings.modelContexts);
+  const emit = (event: CompletionPiece) => send('completion:event', { id, ...event });
+  void (async () => {
+    let reason = 'stop';
+    try {
+      for await (const chunk of streamChat({
+        provider: config.provider, baseUrl: config.baseUrl, apiKey: config.apiKey, model: config.model, numCtx: config.numCtx,
+        temperature: config.temperature, maxTokens: Math.max(1, Math.min(4096, Math.round(maxTokens))), prompt, suffix, stop: stops.slice(0, 4), completion: true, signal: stop.signal,
+      })) {
+        if (chunk.type === 'text') emit({ type: 'text', text: chunk.text });
+        else if (chunk.type === 'status') emit({ type: 'status', text: chunk.text });
+        else if (chunk.type === 'done') reason = chunk.reason;
+      }
+      emit({ type: 'end', reason });
+    } catch (e) {
+      emit(stop.signal.aborted ? { type: 'end', reason: 'stopped' } : { type: 'end', reason: 'error', error: errorMessage(e) });
+    } finally {
+      completions.delete(id);
+    }
+  })();
+  return id;
+});
+handle('completion:stop', [isNumber], (id) => { completions.get(id)?.abort(); });
 handle('engine:status', [], async () => ({
   supported: engineSupported(),
   installed: Boolean(await installedEngine(engineDir())),
@@ -919,6 +968,9 @@ handle('conversations:newOffProject', [], () => {
   return publicSettings();
 });
 handle('session:current', [], () => sessionView(current()));
+handle('app:ready', [], () => {
+  if (win && !win.isDestroyed() && !win.isVisible()) win.show();
+});
 // Each Claude account: who it is logged in as, and its models (asked once: it starts a process).
 const claudeInfo = new Map<string, Promise<ClaudeAccount>>();
 async function claudeAccount(p: Provider, executable: string): Promise<ClaudeAccount> {
@@ -1309,6 +1361,36 @@ handle('files:saveImage', [isString], async (src) => {
   await fs.promises.copyFile(file, r.filePath);
   return r.filePath;
 });
+// Where the pointer is, in the window's page: the page's own events miss some moves (over the
+// bar that moves the window, or what is drawn again under the pointer).
+handle('window:cursor', [], () => {
+  if (!win || win.isDestroyed()) return null;
+  const p = screen.getCursorScreenPoint();
+  const b = win.getContentBounds();
+  const zoom = win.webContents.getZoomFactor(); // (⌘+: the page's pixels are larger)
+  return { x: (p.x - b.x) / zoom, y: (p.y - b.y) / zoom };
+});
+// (the page's own clipboard wants it focused)
+handle('clipboard:write', [isString], (text) => clipboard.writeText(text));
+// An answer of the agent, saved as Markdown where the user says (Downloads by default).
+handle('files:saveText', [isString, isString], async (text, name) => {
+  const base = name.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').trim().slice(0, 80) || 'Réponse';
+  const options = { defaultPath: path.join(app.getPath('downloads'), `${base}.md`), filters: [{ name: 'Markdown', extensions: ['md'] }] };
+  const r = await (win ? dialog.showSaveDialog(win, options) : dialog.showSaveDialog(options));
+  if (r.canceled || !r.filePath) return null;
+  await fs.promises.writeFile(r.filePath, text.endsWith('\n') ? text : `${text}\n`);
+  return r.filePath;
+});
+handle('files:saveAs', [isString, isString], async (text, name) => {
+  const folder = resolveInside(viewCwd(), '.', viewScratch()).abs;
+  const base = name.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').trim().slice(0, 80) || 'Texte.txt';
+  const options = { defaultPath: path.join(folder, base), filters: [{ name: 'Texte', extensions: ['txt', 'md'] }, { name: 'Tous les fichiers', extensions: ['*'] }] };
+  const r = await (win ? dialog.showSaveDialog(win, options) : dialog.showSaveDialog(options));
+  if (r.canceled || !r.filePath) return null;
+  await fs.promises.writeFile(r.filePath, text);
+  const rel = path.relative(folder, r.filePath);
+  return { path: r.filePath, rel: rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel.split(path.sep).join('/') : null };
+});
 // Into a folder of the files panel: an image of an answer (copied), files from the Finder (moved).
 const intoFolder = (rel: string) => {
   const dir = resolveInside(viewCwd(), rel || '.', viewScratch());
@@ -1374,7 +1456,8 @@ handle('files:attachPick', [], async () => {
   return r.canceled ? [] : attachFiles(r.filePaths, []);
 });
 handle('files:openExternal', [isString], (rel) => shell.openPath(resolveInside(viewCwd(), rel, viewScratch()).abs));
-handle('files:reveal', [isString], (rel) => shell.showItemInFolder(resolveInside(viewCwd(), rel, viewScratch()).abs));
+// (an absolute path: a file outside the project, opened from a link of an answer; only shown in its folder)
+handle('files:reveal', [isString], (rel) => shell.showItemInFolder(path.isAbsolute(rel) ? rel : resolveInside(viewCwd(), rel, viewScratch()).abs));
 // A file renamed in its folder, or put in the trash; busy: an agent works in the project meanwhile.
 handle('files:busy', [], () => [...sessions.values()].some((x) => x.running && x.cwd === viewCwd()));
 handle('files:rename', [isString, isString], async (rel, name) => {
@@ -1432,6 +1515,47 @@ const gitEnv = async () => ({
   ...settings.config.torEnabled && settings.config.torShell ? proxyEnv(await requireTor(settings.config.torProxy)) : {},
   ...credentialEnv(savedTokens()),
 });
+// The scripts of the project shown (package.json), and the processes they started, in any project.
+const scripts = new ScriptRunner();
+scripts.on('changed', () => send('scripts:changed'));
+scripts.on('output', (id, text) => send('scripts:output', { id, text }));
+handle('scripts:list', [], () => readScripts(viewCwd()));
+handle('scripts:run', [isString], (name) => scripts.run(viewCwd(), name));
+handle('scripts:processes', [], () => scripts.list());
+handle('scripts:log', [isNumber], (id) => scripts.log(id));
+handle('scripts:stop', [isNumber], (id) => scripts.stop(id));
+handle('scripts:dismiss', [isNumber], (id) => scripts.dismiss(id));
+// The browser panel: one page per conversation, made by the window, driven by the harnesses through MCP.
+const browsers = new ElectronBrowsers({
+  ensure: (key) => send('browser:ensure', key),
+  used: (key, url) => send('browser:used', { key, url }),
+});
+let browserServer: BrowserServer | null = null;
+// Antigravity reads MCP servers only from its global configuration: there, a server "poney" starts the bridge
+// (src/browser-bridge.ts) with this Electron as Node; Poney gives it the conversation's address when it runs agy.
+const AGY_MCP = path.join(os.homedir(), '.gemini', 'config', 'mcp_config.json');
+const agyRun = (args: string[]) => new Promise<void>((resolve, reject) => {
+  const agy = findAgy();
+  if (!agy) return reject(new Error('agy n’est pas installé.'));
+  execFile(agy, args, { timeout: 30_000 }, (error, _out, err) => (error ? reject(new Error(String(err).trim() || errorMessage(error))) : resolve()));
+});
+async function syncAgyBrowser() {
+  if (!findAgy()) return;
+  let entry: Record<string, unknown> = {};
+  try { entry = rec(rec(rec(parseJson(fs.readFileSync(AGY_MCP, 'utf8'))).mcpServers).poney); } catch {}
+  const bridge = path.join(here, 'browser-bridge.js');
+  const ours = list(entry.args).some((a) => str(a).endsWith('browser-bridge.js'));
+  if (!settings.config.agyBrowser) {
+    if (ours) await agyRun(['mcp', 'remove', 'poney']);
+    return;
+  }
+  if (str(entry.command) === process.execPath && list(entry.args).length === 1 && str(list(entry.args)[0]) === bridge && str(rec(entry.env).ELECTRON_RUN_AS_NODE) === '1') return;
+  await agyRun(['mcp', 'add', '--env', 'ELECTRON_RUN_AS_NODE=1', 'poney', process.execPath, bridge]); // (where Poney is now: it may have moved)
+}
+handle('browser:attach', [isString, isNumber], (key, id) => browsers.attach(key, id));
+handle('browser:external', [isString], (url) => { if (/^https?:\/\//i.test(url)) void shell.openExternal(url); });
+// (a server's address, as its output gave it: on this machine only)
+handle('scripts:openUrl', [isString], (url) => { if (/^https?:\/\/(localhost|127\.0\.0\.1|\[::1?\]|[\w.-]+\.local)(:\d+)?(\/|$)/i.test(url)) void shell.openExternal(url); });
 handle('git:status', [], () => gitStatus(viewCwd()));
 handle('git:fileStates', [], () => gitFileStates(viewCwd()));
 handle('git:diff', [isString, optional(isObject)], (file, opts) => gitDiff(viewCwd(), file, opts));
@@ -1546,23 +1670,40 @@ handle('agent:approve', [isObject], ({ id, ok, always, reason, answers }) => {
 });
 
 function createWindow() {
+  const area = screen.getPrimaryDisplay().workAreaSize; // (a smaller screen: the window fits it)
   const window = new BrowserWindow({
     icon: path.join(here, '..', 'assets', 'icon-square.png'), // taskbar (Windows, Linux)
-    width: 1280,
-    height: 820,
+    width: Math.min(1600, area.width),
+    height: Math.min(900, area.height),
     minWidth: 1200, // (the two sidebars' deck, the conversation and a side panel, without squeezing them)
     minHeight: 500,
     title: 'Poney',
     backgroundColor: '#14161a',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    show: false, // (shown at its first paint: the splash, until the conversations are drawn)
     webPreferences: {
       preload: path.join(here, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
+      webviewTag: true, // (the browser panel's pages; see will-attach-webview)
     },
   });
   win = window;
+  // A page of the browser panel: in its own partition, without Node, with only Poney's script for the selection.
+  window.webContents.on('will-attach-webview', (e, prefs, params) => {
+    if (params.partition !== BROWSER_PARTITION || !/^(https?:|about:blank)/.test(params.src || 'about:blank')) return e.preventDefault();
+    prefs.preload = path.join(here, 'browser-preload.cjs');
+    prefs.nodeIntegration = false;
+    prefs.nodeIntegrationInSubFrames = false;
+    prefs.contextIsolation = true;
+    prefs.sandbox = true;
+    prefs.backgroundThrottling = false; // (a harness drives it while the panel is closed)
+  });
   window.loadFile(path.join(here, 'renderer', 'index.html'));
+  window.once('ready-to-show', () => window.show());
+  // (a page slower than that is shown all the same, as it draws)
+  const fallback = setTimeout(() => { if (!window.isDestroyed()) window.show(); }, 3000);
+  window.once('show', () => clearTimeout(fallback));
   // The window's page crashed or froze: the agent (here) goes on; save, and give a fresh page.
   window.webContents.on('render-process-gone', (_, details) => {
     logError('render-process-gone', details);
@@ -1593,6 +1734,21 @@ function createWindow() {
     return { action: 'deny' };
   });
   return window;
+}
+
+/** The browser panel's pages: no permission given to the sites (camera, notifications…), new windows opened in place. */
+function setupBrowserPartition() {
+  const ses = electronSession.fromPartition(BROWSER_PARTITION);
+  ses.setPermissionRequestHandler((_wc, permission, done) => done(permission === 'fullscreen' || permission === 'clipboard-sanitized-write'));
+  ses.setPermissionCheckHandler((_wc, permission) => permission === 'fullscreen' || permission === 'clipboard-sanitized-write');
+  app.on('web-contents-created', (_, wc) => {
+    if (wc.getType() !== 'webview') return;
+    wc.on('will-navigate', (e, url) => { if (!/^(https?|about|data|blob):/i.test(url)) e.preventDefault(); }); // (no file:// from a page)
+    wc.setWindowOpenHandler(({ url }) => {
+      if (/^https?:/i.test(url)) void wc.loadURL(url);
+      return { action: 'deny' };
+    });
+  });
 }
 
 /** Electron's default menus, plus the settings and the renaming; ⌘R is the renaming, not a reload. */
@@ -1651,10 +1807,17 @@ app.whenReady().then(() => {
   nativeTheme.themeSource = settings.config.theme;
   store = new ConversationStore(path.join(app.getPath('userData'), 'conversations'));
   pruneOffProject();
+  setupBrowserPartition();
+  syncAgyBrowser().catch((e) => logError('agy browser', e));
+  startBrowserServer(browsers).then((server) => {
+    browserServer = server;
+    // (to drive it from a test instance: PONEY_BROWSER_DEBUG=1 prints the address and token of a conversation "<key>")
+    if (process.env.PONEY_BROWSER_DEBUG) console.log('browser-mcp', JSON.stringify(server.endpoint('<key>')));
+  }, (e) => logError('browser server', e));
   createWindow();
   app.on('activate', () => BrowserWindow.getAllWindows().length === 0 && createWindow());
 });
-app.on('before-quit', () => saveAll());
+app.on('before-quit', () => { saveAll(); scripts.stopAll(); }); // (the servers started from the app go with it)
 // The models are stopped and their caches saved before the app goes.
 let engineStopped = false;
 app.on('will-quit', (e) => {
@@ -1670,6 +1833,7 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
   process.on(sig, () => {
     saveAll();
     engine?.kill();
+    scripts.stopAll();
     app.exit(0);
   });
 }

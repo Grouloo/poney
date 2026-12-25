@@ -1,4 +1,4 @@
-import type { AppAlert, Args, Channel, ContextMenuParams, Reply, SessionApproval, SessionEvent } from './ipc.ts' with { 'resolution-mode': 'import' };
+import type { AppAlert, Args, Channel, CompletionEvent, ContextMenuParams, Reply, ScriptOutput, SessionApproval, SessionEvent } from './ipc.ts' with { 'resolution-mode': 'import' };
 import type { QuestionAnswer } from './types.ts' with { 'resolution-mode': 'import' };
 
 const { contextBridge, ipcRenderer, webUtils } = require('electron') as typeof Electron;
@@ -49,6 +49,7 @@ const api = {
   onApproval: onValue<SessionApproval>('agent:approval'),
 
   currentSession: call('session:current'),
+  appReady: call('app:ready'),
   sessionView: call('session:view'),
   focusSession: (key: string) => ipcRenderer.invoke('session:focus', key) as Promise<Reply<'session:focus'>>, // (itself not preceded)
   beforeCalls: (fn: () => void) => { beforeCall = fn; },
@@ -81,6 +82,9 @@ const api = {
   onContextMenu: onValue<ContextMenuParams>('ui:contextMenu'),
   onSwipe: onValue<'left' | 'right'>('ui:swipe'),
   onAlert: onValue<AppAlert>('ui:alert'),
+  startCompletion: call('completion:start'),
+  stopCompletion: call('completion:stop'),
+  onCompletion: onValue<CompletionEvent>('completion:event'),
   onOpenConversation: onValue<string>('ui:openConversation'),
   edit: call('ui:edit'),
 
@@ -102,6 +106,10 @@ const api = {
   readFile: call('files:read'),
   readImage: call('files:image'),
   saveImage: call('files:saveImage'),
+  saveText: call('files:saveText'),
+  saveAs: call('files:saveAs'),
+  copyText: call('clipboard:write'),
+  cursor: call('window:cursor'),
   imageInto: call('files:imageInto'),
   moveInto: call('files:moveInto'),
   /** The path of a file dropped from the Finder. */
@@ -123,6 +131,19 @@ const api = {
   desktopPath: call('app:desktop'),
   openFileWith: call('files:openWith'),
 
+  scriptsList: call('scripts:list'),
+  runScript: call('scripts:run'),
+  scriptProcesses: call('scripts:processes'),
+  scriptLog: call('scripts:log'),
+  stopScript: call('scripts:stop'),
+  dismissScript: call('scripts:dismiss'),
+  openScriptUrl: call('scripts:openUrl'),
+  browserAttach: call('browser:attach'),
+  browserExternal: call('browser:external'),
+  onBrowserEnsure: onValue<string>('browser:ensure'),
+  onBrowserUsed: onValue<{ key: string; url: string }>('browser:used'),
+  onScriptsChanged: on('scripts:changed'),
+  onScriptOutput: onValue<ScriptOutput>('scripts:output'),
   gitStatus: call('git:status'),
   gitFileStates: call('git:fileStates'),
   gitDiff: call('git:diff'),

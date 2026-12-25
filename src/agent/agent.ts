@@ -50,6 +50,7 @@ interface AgentOptions {
 
 export const DEFAULT_CONFIG: Config = {
   autoSkills: true, // skills added by the app when a message calls for them
+  agyBrowser: false, // (see src/browser-bridge.ts)
   theme: 'system', // 'system' | 'light' | 'dark'
   provider: 'ollama', // 'ollama' | 'openai'
   baseUrl: 'http://localhost:11434',

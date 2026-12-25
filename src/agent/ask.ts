@@ -87,3 +87,20 @@ export const askStarted = (d: AskDraft | null | undefined) => Boolean(d?.answers
 export const draftTip = (text: string, ask: AskDraft | null | undefined) => (text.trim() ? text.slice(0, 600) : askStarted(ask) ? 'Questionnaire en cours' : '');
 
 export const ASK_FORMAT = 'Write each question on a line starting with "?" (add @single when only one answer can be picked), and its proposed answers below it, one per line starting with "-".';
+
+/** Questions in the <ask> body's format: how a harness's own questions reach the card (its body) and the window. */
+export function questionsBody(questions: Question[]): string {
+  return questions.map((q) => [`? ${q.question}${q.multiple ? '' : ' @single'}`, ...q.options.map((o) => `- ${o}`)].join('\n')).join('\n');
+}
+
+const ASK_BLOCK = /<ask>([\s\S]*?)(?:<\/ask>|$)/i;
+
+/** An answer that ends on questions (Antigravity, told the format): its text without them, and the questions. */
+export function splitAsk(text: string): { text: string; questions: Question[] } {
+  const m = text.match(ASK_BLOCK);
+  const questions = m ? parseQuestions(m[1]) : [];
+  return questions.length && m ? { text: (text.slice(0, m.index) + text.slice((m.index ?? 0) + m[0].length)).trim(), questions } : { text, questions: [] };
+}
+
+/** For a harness that cannot ask on its own (agy, headless): Poney's questionnaire, in a few words. */
+export const ASK_NOTE = `\n\n(Only when you cannot go on without a choice of the user's, ask: end your answer with an <ask> block and stop there, the answers come in the next message. ${ASK_FORMAT} Otherwise, do the work with the most reasonable option, and say which.)`;

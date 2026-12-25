@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { AntigravityAgent, agyError, agyModels, agyUsage, agyUsageGroups, parseModels, parseUsage, toolView } from '../src/agent/antigravity.ts';
 import { readImage } from '../src/files.ts';
 import { parseJson, isStringArray } from '../src/unknown.ts';
-import type { AgentEvent, EventOf } from '../src/types.ts';
+import type { AgentEvent, ApprovalRequest, EventOf } from '../src/types.ts';
 
 // A fake agy: prints the lines of its script (stream-json), then exits; its arguments are kept.
 const FAKE = `#!/usr/bin/env node
@@ -245,6 +245,60 @@ test('what goes wrong with agy is said once, in the words of the interface', asy
   assert.equal(agyError(''), 'Antigravity n’a pas pu terminer.');
 });
 
+test('an answer that ends on questions: Poney\'s questionnaire, then agy again with the answers, in the same turn', async () => {
+  const { agent, events, script, args } = await fakeAgy();
+  const asking = 'Il me faut un choix.\n\n<ask>\n? Quelle base ? @single\n- PostgreSQL\n- SQLite\n</ask>';
+  await script({ stdout: [step('c1', 1, { state: 'DONE', step_type: 'agent_response', text_delta: asking }), result({ conversation_id: 'c1', status: 'SUCCESS', response: asking })] });
+  let asked = null as ApprovalRequest | null;
+  agent.approve = async (req) => {
+    asked = req;
+    assert.ok(agent.running); // (the turn goes on while the user answers)
+    await script({ stdout: [result({ conversation_id: 'c1', status: 'SUCCESS', response: 'Fait avec SQLite.' })] });
+    return { ok: true, answers: [{ choices: ['SQLite'], other: '' }] };
+  };
+  agent.choice = { engine: 'antigravity', mode: 'auto' };
+  await agent.send('crée la base');
+  assert.match(agent.messages[0].content, /<ask> block/); // (told how to ask)
+  assert.equal(asked!.tool, 'ask');
+  assert.deepEqual(asked!.questions, [{ question: 'Quelle base ?', options: ['PostgreSQL', 'SQLite'], multiple: false }]);
+  const card = of(events, 'action_start').find((e) => e.tool === 'ask')!;
+  assert.equal(card.id, asked!.id);
+  assert.deepEqual(of(events, 'action_end').find((e) => e.id === card.id)?.meta?.answers, [{ choices: ['SQLite'], other: '' }]);
+  const second = await args();
+  assert.deepEqual(second.slice(2), ['--output-format', 'stream-json', '--print-timeout', '0s', '--conversation', 'c1', '--dangerously-skip-permissions']);
+  assert.match(second[1], /The user answered[\s\S]*SQLite/);
+  assert.deepEqual(of(events, 'assistant_end').map((e) => e.text), ['Il me faut un choix.']);
+  assert.deepEqual(of(events, 'final').map((e) => e.text), ['Il me faut un choix.', 'Fait avec SQLite.']);
+  assert.deepEqual(of(events, 'turn_end').map((e) => e.reason), ['done']);
+  assert.ok(!agent.running);
+});
+
+test('how to ask goes with the first message only, saying when to: its conversation keeps it', async () => {
+  const { agent, script, args } = await fakeAgy();
+  agent.approve = async () => false;
+  await script({ stdout: [result({ conversation_id: 'c1', status: 'SUCCESS', response: 'Fait.' })] });
+  await agent.send('première');
+  const first = await args();
+  assert.match(first[1], /^première[\s\S]*Only when you cannot go on without a choice[\s\S]*<ask> block[\s\S]*most reasonable option/);
+  await script({ stdout: [result({ conversation_id: 'c1', status: 'SUCCESS', response: 'Encore.' })] });
+  await agent.send('deuxième');
+  const second = await args();
+  assert.equal(second[second.indexOf('--conversation') + 1], 'c1');
+  assert.doesNotMatch(second[1], /<ask>/);
+});
+
+test('stopped while its questions wait: the turn ends there, agy is not run again', async () => {
+  const { agent, events, script } = await fakeAgy();
+  await script({ stdout: [result({ conversation_id: 'c1', status: 'SUCCESS', response: '<ask>\n? Laquelle ?\n- A\n- B\n</ask>' })] });
+  let runs = 0;
+  agent.on('event', (e) => { if (e.type === 'action_start' && e.tool === 'ask') runs++; });
+  agent.approve = async () => { agent.stop(); return false; };
+  await agent.send('go');
+  assert.equal(runs, 1);
+  assert.deepEqual(of(events, 'turn_end').map((e) => e.reason), ['stopped']);
+  assert.ok(!agent.running);
+});
+
 test('a message stopped stops agy, and no card goes on turning', async () => {
   const { agent, events, script } = await fakeAgy();
   await script({ stdout: [step('c1', 1, { state: 'ACTIVE', step_type: 'tool', tool_name: 'run_command', tool_info: { parameters: { CommandLine: '"sleep 10"' } } })], sleep: 10000 });
@@ -334,4 +388,20 @@ test('a resumed conversation: the figures under the answer are this message\'s, 
   assert.equal(stats.tokens, 55);
   assert.equal(stats.steps, 2);
   assert.ok(stats.totalMs <= Date.now() - t0 && stats.totalMs < 60_000);
+});
+
+test('Antigravity gets the browser panel through the bridge: its address in the environment, its tools allowed for the run', () => {
+  const a = new AntigravityAgent({ cwd: '/project', executable: '/bin/agy', brain: '/tmp/none' });
+  a.choice = { engine: 'antigravity', model: 'm', mode: 'manual' };
+  assert.ok(!a.args('x').includes('--settings'));
+  assert.equal(a.env().PONEY_BROWSER_URL, undefined);
+  a.browser = { url: 'http://127.0.0.1:4000/mcp/conv-1', headers: { Authorization: 'Bearer tok' } };
+  const args = a.args('x');
+  assert.deepEqual(parseJson(args[args.indexOf('--settings') + 1]), { permissions: { allow: ['mcp(poney/*)'] } });
+  assert.deepEqual([a.env().PONEY_BROWSER_URL, a.env().PONEY_BROWSER_TOKEN], ['http://127.0.0.1:4000/mcp/conv-1', 'tok']);
+  a.choice = { ...a.choice, mode: 'auto' }; // (everything is allowed already)
+  assert.ok(!a.args('x').includes('--settings'));
+  // agy's call to an MCP tool, as the card of a browser step
+  assert.deepEqual(toolView('call_mcp_tool', { ServerName: 'poney', ToolName: 'browser_navigate', Arguments: { url: 'localhost:3000' } }, '/project'), { tool: 'browser', args: { action: 'navigate', url: 'localhost:3000', detail: 'localhost:3000' } });
+  assert.equal(toolView('call_mcp_tool', { ServerName: 'github', ToolName: 'list_issues', Arguments: {} }, '/project').tool, 'call_mcp_tool');
 });

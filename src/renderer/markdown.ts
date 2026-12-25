@@ -55,3 +55,18 @@ export function markdown(src: unknown): string {
     .replace(/<\/table>/g, '</table></div>')
     .replace(/<img src="/g, '<img class="answer-img" data-src="');
 }
+
+/**
+ * An answer being written: a link not finished yet ("[text", "[text]", "[text](addr") is held back
+ * until it is whole, so the text does not jump when it becomes a link. Not in code, and not
+ * a bracket that goes on too long to be a link.
+ */
+export function holdUnfinishedLink(text: string): string {
+  const fences = text.match(/^(```|~~~)/gm)?.length ?? 0;
+  if (fences % 2) return text; // (inside a code block)
+  const m = /!?\[[^\[\]\n]{0,200}(?:\](?:\([^()\s]{0,500})?)?$/.exec(text);
+  if (!m) return text;
+  const before = text.slice(0, m.index);
+  if ((before.match(/`/g)?.length ?? 0) % 2) return text; // (inside inline code)
+  return before;
+}

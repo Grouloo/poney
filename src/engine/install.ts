@@ -23,9 +23,9 @@ interface Asset {
   sha256: string;
 }
 
-export const ENGINE_BUILD = 'b12020';
+export const ENGINE_BUILD = 'b12613';
 const ASSETS: Record<string, Asset | undefined> = {
-  'darwin-arm64': { file: `llama-${ENGINE_BUILD}-bin-macos-arm64.tar.gz`, sha256: 'b630ebd5da34b02e86f7294dd5743aba842a0a02cb023130debd64599721c541' },
+  'darwin-arm64': { file: `llama-${ENGINE_BUILD}-bin-macos-arm64.tar.gz`, sha256: '0de42105c91c503f5dbd8efdf898028ecb9c38879d90b136fb4880f479aeb704' },
 };
 const URL_BASE = `https://github.com/ggml-org/llama.cpp/releases/download/${ENGINE_BUILD}`;
 

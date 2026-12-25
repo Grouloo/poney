@@ -157,6 +157,7 @@ body:has(dialog[open]) .topbar { -webkit-app-region: no-drag; }
 /* (its scrollbar's place is always kept, and kept beside the input too: the two have the same edges) */
 #transcript { flex: 1; overflow-y: scroll; padding: calc(var(--under-bar) + 20px) 0 calc(var(--composer-h, 130px) + 14px); }
 #transcript::-webkit-scrollbar-track { margin-top: var(--under-bar); }
+#transcript::after { content: ''; display: block; height: var(--room, 0px); } /* (room for the answer to the message sent) */
 #transcript > * { max-width: 860px; margin-left: auto; margin-right: auto; padding: 0 20px; }
 .empty { text-align: center; color: var(--muted); }
 .empty h1 { color: var(--text); font-weight: 600; font-size: 26px; }
@@ -201,7 +202,8 @@ body:has(dialog[open]) .topbar { -webkit-app-region: no-drag; }
 .bubble tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--panel-2) 45%, transparent); }
 .bubble .math { overflow-x: auto; overflow-y: hidden; margin: 4px 0 10px; }
 .bubble .katex { font-size: 1.08em; position: relative; } /* holds KaTeX's hidden MathML, which otherwise stretched the page */
-.cursor::after { content: '▍'; animation: blink 1s steps(2) infinite; color: var(--accent); }
+/* The caret while an answer is written: after its last character, or alone before the first one. */
+.bubble.cursor .caret::after, .bubble.cursor:not(:has(.caret))::after { content: '▍'; animation: blink 1s steps(2) infinite; color: var(--accent); }
 @keyframes blink { 50% { opacity: 0; } }
 
 /* ---------- action cards ---------- */
@@ -283,7 +285,22 @@ body:has(dialog[open]) .topbar { -webkit-app-region: no-drag; }
 /* (darker while it asks: the questions stand apart from the field they replace) */
 .composer-box.asking { background: color-mix(in srgb, var(--surface) 55%, #000); }
 @media (prefers-color-scheme: light) { .composer-box.asking { background: color-mix(in srgb, var(--panel-2) 85%, #000); } }
-.questionnaire { display: flex; flex-direction: column; gap: 14px; padding: 8px 8px 12px; max-height: min(56vh, 480px); overflow-y: auto; }
+.questionnaire { display: flex; flex-direction: column; gap: 14px; padding: 8px 8px 12px; max-height: min(56vh, 480px); overflow-y: auto; position: relative; }
+/* Folding: a chevron by the first line; folded, one bar with the question shown, which unfolds it. */
+.q-fold { position: absolute; top: 6px; right: 6px; z-index: 1; display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: none; border-radius: 7px; background: none; color: var(--muted); }
+.q-fold:hover { background: var(--panel-2); color: var(--text); }
+.q-fold svg, .q-unfold svg { width: 14px; height: 14px; flex: none; }
+.questionnaire legend { padding-right: 34px !important; }
+.q-unfold { display: none; align-items: center; gap: 10px; width: 100%; min-width: 0; padding: 4px 6px; border: none; border-radius: 8px; background: none; color: var(--text); font-size: 14px; text-align: left; }
+.q-unfold:hover { background: var(--panel-2); }
+.q-unfold-title { flex: none; font-weight: 600; }
+.q-unfold-where { flex: none; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.q-unfold-where:empty { display: none; }
+.q-unfold-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.questionnaire.folded { padding: 4px 4px 6px; }
+.questionnaire.folded > :not(.q-unfold) { display: none !important; }
+.questionnaire.folded > .q-unfold { display: flex; }
+
 
 /* The stepper: one dot per question, joined; answered ones filled, the current one ringed. */
 .q-steps { display: flex; align-items: center; justify-self: center; }
@@ -914,14 +931,59 @@ img.proj-icon { width: 1.15em; height: 1.15em; object-fit: contain; vertical-ali
 .git-subject, .git-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .git-meta { color: var(--muted); font-size: 12px; }
 .git-meta code { font: 11.5px var(--mono); }
+/* ---------- Scripts: the project's scripts above, the processes (any project) in the lower half ---------- */
+#filesBar > .scripts-pane { display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+.scripts-top { flex: 1 1 0; min-height: 0; overflow-y: auto; }
+.procs { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; border-top: 1px solid var(--border); padding-top: 8px; }
+.procs-list { flex: 0 1 auto; max-height: 45%; overflow-y: auto; }
+.proc-log {
+  flex: 1 1 0; min-height: 60px; margin: 6px 0 0; padding: 8px 10px; overflow: auto; border-radius: 8px;
+  background: color-mix(in srgb, var(--bg) 70%, transparent); border: 1px solid var(--border);
+  font: 11.5px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); user-select: text;
+}
+.scripts-group .group-head .spacer-row { flex: 1; }
+.scripts-manager { font: 11px var(--mono); text-transform: none; letter-spacing: 0; font-weight: normal; }
+.script-row, .proc-row { gap: 7px; }
+.script-row .name, .proc-row .name { flex: none; max-width: 55%; overflow: hidden; text-overflow: ellipsis; }
+.script-cmd { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font: 12px var(--mono); }
+.script-kind { flex: none; display: flex; width: 14px; height: 14px; color: var(--muted); }
+.script-kind svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
+.script-kind svg .dot { fill: currentColor; stroke: none; }
+.script-row.live .script-kind { color: var(--ok); }
+.script-act {
+  flex: none; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; margin: -2px -2px -2px auto;
+  border: none; border-radius: 6px; background: none; color: var(--muted); font-size: 11px;
+  opacity: 0; transition: opacity 0.12s;
+}
+.script-act svg { width: 11px; height: 11px; }
+.node:hover .script-act, .script-act:focus-visible, .script-act.stop { opacity: 1; }
+.script-act:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+.script-act.stop { color: var(--err); }
+.script-act:disabled { opacity: 0.4; cursor: default; }
+.proc-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.proc-row.running .proc-dot { background: var(--ok); animation: proc-pulse 1.6s ease-in-out infinite; }
+.proc-row.stopping .proc-dot { background: var(--warn); }
+.proc-row.failed .proc-dot { background: var(--err); }
+.proc-row.done .proc-dot { background: color-mix(in srgb, var(--ok) 55%, var(--muted)); }
+@keyframes proc-pulse { 50% { opacity: 0.35; } }
+.proc-where { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: 12px; }
+.proc-row .spacer-row { flex: 1; }
+.proc-state { flex: none; color: var(--muted); font-size: 12px; }
+.proc-row.failed .proc-state { color: var(--err); }
+.proc-url {
+  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding: 0 6px; border-radius: 5px;
+  border: 1px solid var(--border); background: none; color: var(--accent); font: 11.5px var(--mono);
+}
+.proc-url:hover { background: var(--surface-2); }
 .tree .caret { width: 10px; color: var(--muted); font-size: 10px; flex-shrink: 0; }
 
 .viewer {
-  flex: 0 1 46%; min-width: 360px; max-width: 70%; container-type: inline-size; /* (it gives way first: the conversation keeps its room) */
+  position: relative; flex: 0 1 var(--panel-w, 46%); min-width: 360px; max-width: 70%; container-type: inline-size; /* (it gives way first: the conversation keeps its room) */
   display: flex; flex-direction: column; min-height: 0; background: var(--sheet);
 }
 .viewer-head { display: flex; align-items: center; gap: 4px; padding: 6px 8px 6px 12px; border-bottom: 1px solid var(--border); }
 .viewer-head > button { flex: none; }
+.viewer-head .ctx-svg { display: block; width: 15px; height: 15px; } /* (the edit button's icon: a menu's, sized there by its menu only) */
 @container (max-width: 500px) { #viewerInfo { display: none; } } /* (one row: the file's size goes first) */
 .viewer-path { flex: 1; min-width: 0; font-family: var(--mono); font-size: 13.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
 .viewer-head .tag { font-size: 12px; color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 0 6px; white-space: nowrap; }
@@ -1114,6 +1176,11 @@ fieldset label.check input { width: auto; }
 
 /* ---------- formatted Markdown documents (viewer) ---------- */
 .md-doc { max-width: 780px; margin: 0 auto; padding: 18px 26px 40px; line-height: 1.6; font-size: 15px; }
+.md-doc .front-matter { margin: 0 0 20px; font-size: 13.5px; }
+.md-doc table.front-matter th { text-align: left; vertical-align: top; white-space: nowrap; color: var(--muted); font-weight: 600; }
+.md-doc table.front-matter td { vertical-align: top; }
+.md-doc table.front-matter ul { margin: 0; padding-left: 18px; }
+.md-doc table.front-matter pre { margin: 0; padding: 0; background: none; font-size: 12.5px; white-space: pre-wrap; }
 .md-doc h1, .md-doc h2 { border-bottom: 1px solid var(--border); padding-bottom: 6px; }
 .md-doc h1 { font-size: 1.8em; margin: 0.4em 0 0.6em; }
 .md-doc h2 { font-size: 1.4em; margin: 1.4em 0 0.6em; }
@@ -1142,7 +1209,7 @@ fieldset label.check input { width: auto; }
 .file-editor {
   display: block; width: 100%; height: 100%; box-sizing: border-box; margin: 0; padding: 10px 14px; resize: none;
   border: none; outline: none; background: transparent; color: var(--text); tab-size: 4;
-  font: 13px/1.5 var(--mono); white-space: pre; overflow: auto;
+  font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: hidden; overflow-y: auto;
 }
 
 /* ---------- quoting a passage ---------- */
@@ -1426,6 +1493,14 @@ body.split .viewer.dragging, body.split .viewer.placing { transition: opacity 0.
 body.split .viewer-head { cursor: grab; }
 body.split .viewer.dragging { cursor: grabbing; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.35); }
 body.panel-dragging { user-select: none; cursor: grabbing; }
+/* The side panel's left edge: a grip to resize it (a line lit while it is hovered or dragged). */
+.panel-resizer { position: absolute; z-index: 5; top: 0; bottom: 0; left: 0; width: 7px; cursor: col-resize; touch-action: none; }
+.panel-resizer::after { content: ''; position: absolute; top: 12px; bottom: 12px; left: 2px; width: 2px; border-radius: 1px; background: var(--accent-2); opacity: 0; transition: opacity 0.15s; }
+.panel-resizer:hover::after, body.panel-resizing .panel-resizer::after { opacity: 0.8; }
+body.panel-resizing { user-select: none; cursor: col-resize; }
+body.panel-resizing .viewer { transition: none; } /* (it follows the pointer) */
+body.panel-resizing iframe, body.panel-resizing webview { pointer-events: none; }
+body.split .panel-resizer { display: none; }
 
 /* ⌘F: the search bar, over what it searches; the matches, the current one brighter. */
 .find-bar {
@@ -1496,3 +1571,120 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent); 
 .model-sep-settings:hover { color: var(--text); background: var(--panel-2); }
 .provider-card.flash { animation: provider-flash 1.2s ease-out; }
 @keyframes provider-flash { from { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); } }
+
+/* Splash: from the first paint until the conversations and the files are drawn. */
+.splash {
+  position: fixed; inset: 0; z-index: 10000;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  background:
+    radial-gradient(ellipse 70% 55% at 0% 0%, var(--glow-1), transparent 70%),
+    radial-gradient(ellipse 60% 60% at 100% 100%, var(--glow-2), transparent 70%),
+    radial-gradient(ellipse 50% 40% at 85% 15%, var(--glow-3), transparent 70%),
+    var(--bg);
+  -webkit-app-region: drag; /* (the window can be moved meanwhile) */
+  transition: opacity 0.25s ease-out;
+}
+.splash.gone { opacity: 0; pointer-events: none; }
+.splash-icon { width: 84px; height: 84px; border-radius: 20px; box-shadow: 0 10px 30px rgb(0 0 0 / 0.3); animation: splash-breathe 1.8s ease-in-out infinite; }
+.splash-name { font-size: 20px; font-weight: 600; letter-spacing: 0.01em; color: var(--text); }
+.splash-bar { width: 120px; height: 3px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, var(--text) 12%, transparent); }
+.splash-bar span { display: block; width: 40%; height: 100%; border-radius: inherit; background: var(--accent); animation: splash-slide 1.1s ease-in-out infinite; }
+@keyframes splash-breathe { 50% { transform: scale(1.04); } }
+@keyframes splash-slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) { .splash-icon, .splash-bar span { animation: none; } .splash-bar span { width: 100%; opacity: 0.5; } }
+
+/* Under an answer: copy it, save it in a file. */
+.answer-actions { display: flex; gap: 2px; margin: -8px 0 8px; opacity: 0.55; transition: opacity 0.15s; }
+.answer-actions:hover, .msg.assistant:hover + .answer-actions, .answer-actions:focus-within { opacity: 1; }
+.answer-actions button { width: 28px; height: 26px; display: grid; place-items: center; color: var(--muted); border-radius: 6px; }
+.answer-actions button:hover { color: var(--text); }
+.answer-actions .ctx-svg { display: block; width: 15px; height: 15px; }
+
+/* A file outside the project (a link of an answer): read-only, its path marked. */
+.viewer.outside #viewerOpen, .viewer.outside #viewerOpenWith, .viewer.outside #viewerEdit { display: none; }
+.viewer.outside .viewer-path::after { content: 'hors du projet'; font-family: var(--ui); margin-left: 8px; padding: 1px 7px; border-radius: 999px; font-size: 11.5px; color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent); white-space: nowrap; }
+/* The lines a link points at: marked while the file is shown. */
+.code-view { position: relative; }
+.line-mark { position: absolute; left: 0; right: 0; pointer-events: none; background: color-mix(in srgb, var(--accent) 22%, transparent); border-left: 2px solid var(--accent); }
+
+/* A link to lines of a file, hovered: the passage, in a floating bubble. */
+.line-peek {
+  inset: auto; margin: 0; position: fixed; z-index: 100; cursor: pointer; /* (hovered, it stays; a click opens the file there) */
+  width: min(560px, calc(100vw - 12px)); max-height: min(420px, 60vh); overflow: hidden; padding: 0;
+  flex-direction: column; border-radius: 10px;
+  background: var(--sheet-solid); border: 1px solid var(--glass-edge); box-shadow: var(--float); color: var(--text);
+}
+.line-peek:popover-open { display: flex; animation: peek-in 0.12s ease-out; } /* (only open: a display of its own would keep it shown, closed) */
+@keyframes peek-in { from { opacity: 0; transform: translateY(3px); } }
+.peek-head { display: flex; gap: 10px; align-items: baseline; padding: 7px 12px; border-bottom: 1px solid var(--border); font: 12.5px/1.4 var(--ui); }
+.peek-name { flex: 1; min-width: 0; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.peek-lines { color: var(--muted); white-space: nowrap; }
+.peek-body { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.peek-code { display: grid; grid-template-columns: max-content 1fr; column-gap: 12px; padding: 10px 12px; font: 12.5px/1.55 var(--mono); background: transparent; }
+.peek-n { color: var(--muted); text-align: right; user-select: none; }
+.peek-code code { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
+.peek-none, .peek-more { padding: 8px 12px; color: var(--muted); font: 12.5px/1.4 var(--ui); }
+.peek-more { padding-top: 0; }
+
+/* ---------- the text mode: a local model writes in the text; the files panel stays beside it ---------- */
+body.text-mode #chats, body.text-mode .layout > .viewer, body.text-mode #dropZone, body.text-mode #convHead, body.text-mode #splitHeads, body.text-mode #convSettingsBtn,
+body.text-mode #sidebar, body.text-mode .deck-tab, body.text-mode #filesBar .deck-swap { display: none; }
+body.text-mode .text-mode-btn { color: var(--accent); }
+.text-mode-btn { display: inline-flex; align-items: center; justify-content: center; align-self: stretch; }
+.text-mode-btn svg { display: block; }
+body.text-mode #filesBar { z-index: 2; transform: none; filter: none; background: var(--side), color-mix(in srgb, var(--sheet-solid) 68%, transparent); }
+body.text-mode #filesBar > * { -webkit-mask-image: none; mask-image: none; }
+body.text-mode .deck { width: 270px; }
+.text-mode { flex: 1; min-width: 0; display: flex; justify-content: center; min-height: 0; }
+.tm-page {
+  flex: 1; max-width: 900px; min-width: 0; display: flex; flex-direction: column; min-height: 0;
+  border: 1px solid var(--glass-edge); border-radius: 16px; box-shadow: var(--float);
+  background: color-mix(in srgb, var(--sheet-solid) 72%, transparent); backdrop-filter: blur(24px) saturate(150%); overflow: hidden;
+}
+.tm-head { display: flex; align-items: center; gap: 6px; padding: 8px 10px 8px 18px; border-bottom: 1px solid var(--border); }
+.tm-file { flex: 1; min-width: 0; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.tm-file.dirty::after { content: ' ●'; color: var(--accent); }
+.tm-text {
+  flex: 1; min-height: 0; resize: none; border: none; outline: none; background: transparent; color: var(--text);
+  padding: 24px 36px; font: 16.5px/1.7 var(--chat); -webkit-text-stroke: var(--chat-stroke) currentColor;
+  white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: hidden;
+}
+.tm-text[readonly] { caret-color: transparent; }
+.tm-bar { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+.tm-status { flex: 1; min-width: 80px; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tm-status.error { color: var(--err); }
+#tmModel { max-width: 240px; }
+body.text-mode .bar-side.right { grid-column: 3; }
+
+/* ---------- the browser panel ---------- */
+/* Closed, it is not removed (display: none would unload its pages' layout): it fades out as the other panels do,
+   then is parked at a usual size, transparent, under the window's content. A page hidden (visibility) or off the
+   window draws nothing, and a harness could neither capture it nor wait for it to paint. */
+#browserPanel.hidden { display: flex !important; pointer-events: none; }
+#browserPanel.parked { position: fixed !important; left: 0 !important; top: 0; width: 1100px !important; height: 760px; flex: none; opacity: 0 !important; z-index: -1; transition: none; }
+.browser-head { gap: 2px; padding-left: 8px; }
+.browser-head > button:disabled { opacity: 0.35; cursor: default; }
+.browser-form { flex: 1; min-width: 0; display: flex; margin: 0 4px; }
+.browser-form input {
+  flex: 1; min-width: 0; height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg) 55%, transparent); color: var(--text); font: 12.5px var(--mono);
+}
+.browser-form input:focus { outline: none; border-color: var(--accent-2); }
+.browser-progress { position: relative; height: 2px; flex: none; margin-top: -1px; overflow: hidden; }
+.browser-progress.loading::after {
+  content: ''; position: absolute; top: 0; bottom: 0; left: -40%; width: 40%; background: var(--accent-2);
+  animation: browser-loading 1.1s ease-in-out infinite;
+}
+@keyframes browser-loading { to { left: 100%; } }
+.browser-body { position: relative; overflow: hidden; background: #fff; }
+/* (the pages of the other conversations under the one shown, transparent: still drawn, for their harness) */
+.browser-body webview { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; opacity: 0; pointer-events: none; }
+.browser-body webview.current { opacity: 1; pointer-events: auto; z-index: 1; }
+.browser-empty { position: absolute; inset: 0; z-index: 2; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; line-height: 1.6; color: var(--muted); background: var(--sheet-solid); }
+.browser-body.has-page .browser-empty { display: none; }
+/* (a page that could not load: Electron shows nothing, so the panel says why) */
+.browser-error { position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 24px; text-align: center; background: var(--sheet-solid); }
+.browser-error[hidden] { display: none; }
+.browser-error-title { margin: 0; font-size: 15px; color: var(--text); }
+.browser-error-detail { margin: 0 0 10px; font-size: 12px; color: var(--muted); font-family: var(--mono, ui-monospace, monospace); word-break: break-all; }
+#browserBtn[aria-pressed="true"] { color: var(--accent-2); }

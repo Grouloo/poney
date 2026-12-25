@@ -10,9 +10,11 @@ import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { soberPath, withAttachedPaths } from './attached.ts';
+import { ASK_NOTE, askResult, answersText, cleanAnswers, questionsBody, splitAsk } from './ask.ts';
 import { loadSkills, skillDirs, withSkills, type Skill } from './skills.ts';
+import { SERVER_NAME as BROWSER_SERVER, browserArgs } from '../browser-mcp.ts';
 import { errorMessage, isRecord, isString, list, num, parseJson, rec, str } from '../unknown.ts';
-import type { AgentEvent, Checkpoint, Choice, Config, ContextStats, Message, Plan, Steps, TurnStats, ToolArgs } from '../types.ts';
+import type { AgentEvent, Approve, Checkpoint, Question, QuestionAnswer, Choice, Config, ContextStats, Message, Plan, Steps, TurnStats, ToolArgs } from '../types.ts';
 
 type ExecFn = (file: string, args: string[], options: { timeout: number; env: NodeJS.ProcessEnv }, callback: (error: unknown, stdout: string, stderr: string) => void) => unknown;
 const defaultExec: ExecFn = (file, args, options, callback) => execFile(file, args, options, (error, stdout, stderr) => callback(error, String(stdout), String(stderr)));
@@ -159,6 +161,12 @@ export function toolView(name: string, input: unknown, cwd: string, scratch: str
   if (/^(search_web|web_search)$/.test(n)) return { tool: 'web_search', args: { query: arg(i, 'query') ?? '' } };
   if (/^(read_url_content|fetch|read_url)$/.test(n)) return { tool: 'fetch', args: { url: arg(i, 'url') ?? '' } };
   if (n === 'invoke_subagent') return { tool: 'agent', args: { title: arg(i, 'role', 'typename') || 'Sous-agent', task: arg(i, 'prompt') ?? '' } };
+  // (an MCP tool: Poney's browser panel, through src/browser-bridge.ts)
+  if (n === 'call_mcp_tool' && arg(i, 'servername') === BROWSER_SERVER) {
+    const action = /^browser_(\w+)$/.exec(arg(i, 'toolname') ?? '');
+    const a = Object.entries(i).find(([k]) => k.toLowerCase() === 'arguments')?.[1];
+    if (action) return { tool: 'browser', args: browserArgs(action[1], rec(value(a))) };
+  }
   if (n === 'generate_image') return { tool: 'image', args: { path: (arg(i, 'imagename') ?? arg(i, 'prompt') ?? '').slice(0, 120) } };
   const detail = Object.values(i).map(value).find(isString) ?? '';
   return { tool: name, args: { path: detail.replace(/\s+/g, ' ').slice(0, 120) } };
@@ -200,6 +208,7 @@ interface TurnState {
   logs: Map<string, Log>;
   thought: Set<string>; // (the steps whose reasoning is shown)
   before: Set<string>; // (the sub-agents of earlier messages: not shown again)
+  response: string; // (the last run's answer: it may end on questions)
 }
 
 /** Where agy writes its conversations: brain/<id>/.system_generated/. */
@@ -214,6 +223,7 @@ export class AntigravityAgent extends EventEmitter<{ event: [AgentEvent] }> {
   executable: string | null;
   skillsDir: string | null;
   attachDir: string | null; // the conversation's private folder, where attached files are copied
+  browser: { url: string; headers: Record<string, string> } | null; // the MCP address of the conversation's page in the browser panel (see src/browser-bridge.ts)
   choice: Choice;
   sessionId: string | null;
   config: Partial<Config>;
@@ -221,6 +231,8 @@ export class AntigravityAgent extends EventEmitter<{ event: [AgentEvent] }> {
   autoSkills?: boolean;
   child: ReturnType<typeof spawn> | null;
   stopped = false;
+  busy = false; // (a turn under way: agy running, or its questions waiting for answers)
+  approve: Approve | null;
   brain: string;
   // (what the app reads from any agent: all empty here, the Antigravity harness keeps its own)
   messages: Message[];
@@ -235,14 +247,16 @@ export class AntigravityAgent extends EventEmitter<{ event: [AgentEvent] }> {
   archives: (Message[] | null)[];
   preamble: string | null;
 
-  constructor({ cwd, executable, skillsDir = null, brain = agyBrain(), attachDir = null }: { cwd: string; executable: string | null; skillsDir?: string | null; brain?: string; attachDir?: string | null }) {
+  constructor({ cwd, executable, skillsDir = null, brain = agyBrain(), attachDir = null, approve = null }: { cwd: string; executable: string | null; skillsDir?: string | null; brain?: string; attachDir?: string | null; approve?: Approve | null }) {
     super();
+    this.approve = approve; // (Poney's questionnaire, for the questions its answers end on)
     // The stream says neither the reasoning nor a sub-agent's steps: agy's logs do, read during the turn.
     this.brain = brain;
     this.cwd = cwd;
     this.executable = executable;
     this.skillsDir = skillsDir;
     this.attachDir = attachDir;
+    this.browser = null;
     this.choice = {};
     this.sessionId = null; // the Antigravity conversation, resumed at each message
     this.config = {};
@@ -261,7 +275,7 @@ export class AntigravityAgent extends EventEmitter<{ event: [AgentEvent] }> {
     this.preamble = null; // rewound: the earlier exchanges, told in the next message
   }
 
-  get running() { return Boolean(this.child); }
+  get running() { return this.busy; }
 
   /**
    * Back to before a message. agy can neither cut nor fork a conversation: a new one
@@ -278,9 +292,9 @@ export class AntigravityAgent extends EventEmitter<{ event: [AgentEvent] }> {
   }
 
   stop() {
-    if (!this.child) return;
+    if (!this.busy) return;
     this.stopped = true;
-    this.child.kill('SIGINT');
+    this.child?.kill('SIGINT'); // (between two runs, waiting for answers: the turn ends there)
   }
   reset() { this.stop(); }
   upgradeReasoning() {}
@@ -308,57 +322,47 @@ export class AntigravityAgent extends EventEmitter<{ event: [AgentEvent] }> {
     // (no --effort: agy refuses it, its models carry their level in their name, as gemini-4-argon-high)
     if (this.choice.mode === 'auto') args.push('--dangerously-skip-permissions');
     else if (this.choice.mode === 'plan') args.push('--mode', 'plan');
+    // (Poney's browser: its tools allowed for this run only, the user sees them work; nothing is saved in agy)
+    if (this.browser && this.choice.mode !== 'auto') args.push('--settings', JSON.stringify({ permissions: { allow: [`mcp(${BROWSER_SERVER}/*)`] } }));
     return args;
+  }
+
+  /** agy's environment: the address of the conversation's page in the browser panel, for the bridge agy starts. */
+  env(): NodeJS.ProcessEnv {
+    if (!this.browser) return process.env;
+    const token = (this.browser.headers.Authorization ?? '').replace(/^Bearer /, '');
+    return { ...process.env, PONEY_BROWSER_URL: this.browser.url, PONEY_BROWSER_TOKEN: token };
   }
 
   async send(text: string, { turnId }: { turnId?: string } = {}): Promise<void> {
     if (this.running) throw new Error('L’agent est déjà en cours d’exécution.');
     this.stopped = false;
+    this.busy = true;
     this.emit('event', { type: 'turn_start' });
-    const state: TurnState = { main: this.sessionId, gens: new Map(), tools: new Map(), subagents: new Map(), tokens: new Map(), resumed: Boolean(this.sessionId), logs: new Map(), thought: new Set(), before: new Set() };
+    const state: TurnState = { main: this.sessionId, gens: new Map(), tools: new Map(), subagents: new Map(), tokens: new Map(), resumed: Boolean(this.sessionId), logs: new Map(), thought: new Set(), before: new Set(), response: '' };
     let looking = Promise.resolve();
     const look = () => { looking = looking.then(() => this.readLogs(state)); return looking; };
     const timer = setInterval(look, 500);
     let reason = 'done';
     let stats: TurnStats | null = null;
     let errorShown = false;
-    const started = Date.now();
     try {
       if (!this.executable) throw new Error('Antigravity n’est pas installé sur cette machine (programme « agy »).');
       if (turnId) this.checkpoints.push({ turnId, session: this.preamble ? undefined : this.sessionId, length: this.messages.length });
-      const content = (this.preamble ?? '') + this.prompt(text, turnId);
-      this.messages.push({ role: 'user', content });
-      if (this.sessionId) this.track(state, this.sessionId, true);
-      const child = spawn(this.executable, this.args(content), { cwd: this.cwd, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
-      this.child = child;
-      let stderr = '';
-      child.stderr?.on('data', (d) => { stderr = (stderr + String(d)).slice(-4000); });
-      const exited = new Promise<number | null>((resolve, reject) => {
-        child.on('error', reject);
-        child.on('close', (code) => resolve(code));
-      });
-      if (child.stdout) {
-        for await (const line of readline.createInterface({ input: child.stdout })) {
-          if (!line.trim()) continue;
-          let event: unknown;
-          try { event = parseJson(line); } catch { continue; }
-          const end = this.onEvent(state, event, started);
-          if (end) {
-            ({ reason, stats } = end);
-            errorShown = reason === 'error';
-          }
-        }
+      // (how to ask: in its first message only, its conversation keeps it; at each one, a model asks at each one)
+      let content = (this.preamble ?? '') + this.prompt(text, turnId) + (this.approve && !this.sessionId ? ASK_NOTE : '');
+      // Its answer ends on questions: Poney's questionnaire, then agy again with the answers, in the same turn.
+      for (;;) {
+        ({ reason, stats, errorShown } = await this.run(state, content, look));
+        if (reason !== 'done' || !this.approve) break;
+        const { questions } = splitAsk(state.response);
+        if (!questions.length) break;
+        const answers = await this.ask(questions);
+        if (this.stopped) { reason = 'stopped'; break; }
+        content = askResult(questions, answers);
+        state.resumed = true; // (the conversation goes on: agy's figures count all of it)
+        state.response = '';
       }
-      const code = await exited;
-      clearInterval(timer);
-      await look(); // (what was written last)
-      if (this.stopped) reason = 'stopped';
-      else if (!stats) { // (no result: an error, or a stream this file does not read)
-        reason = 'error';
-        throw new Error(agyError(stderr.trim().split('\n').slice(-3).join('\n') || (code ? `agy s’est arrêté (code ${code}).` : 'agy n’a rendu aucun résultat.')));
-      }
-      // Tools it could not ask for: refused, said on stderr.
-      for (const l of stderr.split('\n')) if (/permission|denied/i.test(l) && l.trim()) this.emit('event', { type: 'notice', text: `Antigravity : ${l.trim()}` });
     } catch (e) {
       if (this.stopped) reason = 'stopped';
       else {
@@ -373,7 +377,63 @@ export class AntigravityAgent extends EventEmitter<{ event: [AgentEvent] }> {
     for (const t of state.tools.values()) if (!t.done) this.emitAs(t.agentId, { type: 'action_end', id: t.id, ok: false, output: 'Arrêté.' });
     for (const log of state.logs.values()) for (const id of log.pending) this.emitAs(log.agentId, { type: 'action_end', id, ok: reason === 'done', output: reason === 'done' ? '' : 'Arrêté.' });
     this.child = null;
+    this.busy = false;
     this.emit('event', { type: 'turn_end', reason, stats });
+  }
+
+  /** One run of agy for a message: its stream read to the end. */
+  async run(state: TurnState, content: string, look: () => Promise<void>): Promise<{ reason: string; stats: TurnStats | null; errorShown: boolean }> {
+    if (!this.executable) throw new Error('Antigravity n’est pas installé sur cette machine (programme « agy »).');
+    const started = Date.now();
+    let reason = 'done';
+    let stats: TurnStats | null = null;
+    let errorShown = false;
+    this.messages.push({ role: 'user', content });
+    if (this.sessionId) this.track(state, this.sessionId, true);
+    const child = spawn(this.executable, this.args(content), { cwd: this.cwd, env: this.env(), stdio: ['ignore', 'pipe', 'pipe'] });
+    this.child = child;
+    let stderr = '';
+    child.stderr?.on('data', (d) => { stderr = (stderr + String(d)).slice(-4000); });
+    const exited = new Promise<number | null>((resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', (code) => resolve(code));
+    });
+    try {
+      if (child.stdout) {
+        for await (const line of readline.createInterface({ input: child.stdout })) {
+          if (!line.trim()) continue;
+          let event: unknown;
+          try { event = parseJson(line); } catch { continue; }
+          const end = this.onEvent(state, event, started);
+          if (end) {
+            ({ reason, stats } = end);
+            errorShown = reason === 'error';
+          }
+        }
+      }
+      const code = await exited;
+      await look(); // (what was written last)
+      if (this.stopped) reason = 'stopped';
+      else if (!stats) { // (no result: an error, or a stream this file does not read)
+        reason = 'error';
+        throw new Error(agyError(stderr.trim().split('\n').slice(-3).join('\n') || (code ? `agy s’est arrêté (code ${code}).` : 'agy n’a rendu aucun résultat.')));
+      }
+      // Tools it could not ask for: refused, said on stderr.
+      for (const l of stderr.split('\n')) if (/permission|denied/i.test(l) && l.trim()) this.emit('event', { type: 'notice', text: `Antigravity : ${l.trim()}` });
+    } finally {
+      this.child = null;
+    }
+    return { reason, stats, errorShown };
+  }
+
+  /** The questions its answer ended on, as Poney's questionnaire: the answers, or null if it was closed. */
+  async ask(questions: Question[]): Promise<QuestionAnswer[] | null> {
+    const id = nextId++;
+    this.emit('event', { type: 'action_start', id, tool: 'ask', args: { body: questionsBody(questions) } });
+    const answer = this.approve ? await this.approve({ id, tool: 'ask', questions }) : false;
+    const answers = typeof answer === 'object' && answer.ok ? cleanAnswers(questions, answer.answers) : null;
+    this.emit('event', { type: 'action_end', id, ok: Boolean(answers), output: answers ? answersText(questions, answers) : 'Questionnaire fermé sans réponse.', meta: answers ? { answers } : {} });
+    return answers;
   }
 
   emitAs(agentId: number | undefined, ev: AgentEvent): void {
@@ -382,7 +442,7 @@ export class AntigravityAgent extends EventEmitter<{ event: [AgentEvent] }> {
 
   endGen(state: TurnState, key: string, gen: Gen): void {
     state.gens.delete(key);
-    this.emitAs(gen.agentId, { type: 'assistant_end', id: gen.id, text: gen.text, thinking: gen.thinking, hasActions: false });
+    this.emitAs(gen.agentId, { type: 'assistant_end', id: gen.id, text: this.approve ? splitAsk(gen.text).text : gen.text, thinking: gen.thinking, hasActions: false }); // (its questions: the questionnaire's card)
   }
 
   /** One line of agy's stream. Its end (the result) gives the reason and the numbers of the turn. */
@@ -405,9 +465,10 @@ export class AntigravityAgent extends EventEmitter<{ event: [AgentEvent] }> {
     if (conversation) [this.sessionId, this.preamble] = [conversation, null]; // (the conversation has it now)
     const ok = str(p.status, 'SUCCESS') === 'SUCCESS';
     const response = str(p.response);
+    state.response = response;
     if (ok && response) {
       this.messages.push({ role: 'assistant', content: response });
-      this.emit('event', { type: 'final', text: response });
+      this.emit('event', { type: 'final', text: this.approve ? splitAsk(response).text : response }); // (its questions are the questionnaire's)
     } else if (!ok) {
       const error = isString(p.error) ? p.error : str(rec(p.error).message) || str(p.status);
       this.emit('event', { type: 'error', message: agyError(error) });

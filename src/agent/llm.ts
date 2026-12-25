@@ -104,6 +104,10 @@ let service: InferenceService | null = null;
 export const setInferenceService = (s: InferenceService | null) => { service = s; };
 
 async function* dispatch(opts: ChatOptions): AsyncGenerator<ModelChunk, void> {
+  if (opts.completion) {
+    yield* streamCompletion(opts.provider === 'poney' ? { ...opts, baseUrl: opts.lease?.baseUrl, apiKey: opts.lease?.apiKey } : opts);
+    return;
+  }
   if (opts.provider === 'poney') {
     const { lease } = opts;
     if (!lease) throw new Error("No lease from Poney's engine.");
@@ -273,6 +277,125 @@ async function* streamRaw({ baseUrl, apiKey, model, prompt = '', temperature, ma
     if (choice.finish_reason) finish = str(choice.finish_reason);
   }
   yield* split('', true);
+  yield { type: 'done', reason: finish === 'length' ? 'length' : 'stop' };
+}
+
+// ---------- plain completion (the text mode) ----------
+/**
+ * The text of `prompt` continued as it is: no chat template, nothing held back or split.
+ * Ollama's /api/generate in raw mode; the others (Poney's llama-server, LM Studio,
+ * any OpenAI-compatible server) /v1/completions.
+ */
+async function* streamCompletion(opts: ChatOptions): AsyncGenerator<ModelChunk> {
+  if (opts.suffix?.trim() && (opts.provider === 'poney' || opts.provider === 'ollama')) {
+    // A gap to fill: the model sees the text after it too, if it was trained for that (fill-in-the-middle)
+    const filled = fillGap(opts);
+    try {
+      let first = await filled.next();
+      for (; !first.done; first = await filled.next()) yield first.value;
+      return;
+    } catch (e) {
+      if (opts.signal?.aborted || !(e instanceof GapRefused)) throw e;
+      yield { type: 'status', text: 'Ce modèle ne sait pas remplir un trou : il écrit la suite sans voir le texte d’après.' };
+    }
+  }
+  yield* plainCompletion(opts);
+}
+
+/** The server cannot fill a gap with this model: a plain completion instead. */
+class GapRefused extends Error {}
+
+async function* fillGap({ provider, baseUrl, apiKey, model, prompt = '', suffix = '', numCtx, temperature, maxTokens, signal }: ChatOptions): AsyncGenerator<ModelChunk> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  if (provider === 'ollama') {
+    // (the model's own template places the suffix: no raw mode)
+    const res = await fetch(`${trimSlash(baseUrl)}/api/generate`, {
+      method: 'POST',
+      headers,
+      signal,
+      body: JSON.stringify({ model, prompt, suffix, stream: true, options: { ...(numCtx ? { num_ctx: numCtx } : {}), ...(maxTokens ? { num_predict: maxTokens } : {}), ...sampling(temperature) } }),
+    });
+    if (res.status >= 400 && res.status < 500) throw new GapRefused(await res.text().catch(() => ''));
+    yield* ollamaGenerate(res);
+    return;
+  }
+  // llama-server: /infill, refused when the model has no fill-in-the-middle tokens
+  const res = await fetch(`${trimSlash(baseUrl).replace(/\/v1$/, '')}/infill`, {
+    method: 'POST',
+    headers,
+    signal,
+    body: JSON.stringify({ input_prefix: prompt, input_suffix: suffix, prompt: '', stream: true, cache_prompt: true, ...(maxTokens ? { n_predict: maxTokens } : {}), ...sampling(temperature) }),
+  });
+  if (!res.ok && res.status !== 503) throw new GapRefused(await res.text().catch(() => ''));
+  await checkResponse(res);
+  for await (const line of readLines(res.body)) {
+    if (!line.startsWith('data:')) continue;
+    let data: Record<string, unknown>;
+    try { data = rec(parseJson(line.slice(5).trim())); } catch { continue; }
+    if (data.error) throw new Error(str(rec(data.error).message) || str(data.error));
+    const text = str(data.content);
+    if (text) yield { type: 'text', text };
+    if (data.stop) {
+      if (data.tokens_predicted) yield { type: 'usage', promptTokens: num(data.tokens_evaluated), outputTokens: num(data.tokens_predicted), ...timingsOf(data) };
+      yield { type: 'done', reason: data.stop_type === 'limit' ? 'length' : 'stop' };
+      return;
+    }
+  }
+  yield { type: 'done', reason: 'stop' };
+}
+
+async function* ollamaGenerate(res: Response): AsyncGenerator<ModelChunk> {
+  await checkResponse(res);
+  for await (const line of readLines(res.body)) {
+    let data: Record<string, unknown>;
+    try { data = rec(parseJson(line)); } catch { continue; }
+    if (data.error) throw new Error(str(data.error));
+    const text = str(data.response);
+    if (text) yield { type: 'text', text };
+    if (data.done) {
+      yield { type: 'usage', promptTokens: num(data.prompt_eval_count), outputTokens: num(data.eval_count) };
+      yield { type: 'done', reason: data.done_reason === 'length' ? 'length' : 'stop' };
+      return;
+    }
+  }
+}
+
+async function* plainCompletion({ provider, baseUrl, apiKey, model, prompt = '', stop, numCtx, temperature, maxTokens, signal }: ChatOptions): AsyncGenerator<ModelChunk> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const stops = stop?.length ? stop : undefined;
+  if (provider === 'ollama') {
+    const res = await fetch(`${trimSlash(baseUrl)}/api/generate`, {
+      method: 'POST',
+      headers,
+      signal,
+      body: JSON.stringify({ model, prompt, raw: true, stream: true, options: { ...(numCtx ? { num_ctx: numCtx } : {}), ...(maxTokens ? { num_predict: maxTokens } : {}), ...(stops ? { stop: stops } : {}), ...sampling(temperature) } }),
+    });
+    yield* ollamaGenerate(res);
+    return;
+  }
+  const res = await fetch(`${openaiBase(baseUrl)}/completions`, {
+    method: 'POST',
+    headers,
+    signal,
+    body: JSON.stringify({ model, prompt, stream: true, stream_options: { include_usage: true }, ...sampling(temperature), max_tokens: maxTokens, ...(stops ? { stop: stops } : {}), ...(provider === 'poney' ? { cache_prompt: true } : {}) }),
+  });
+  await checkResponse(res);
+  let finish: string | null = null;
+  for await (const line of readLines(res.body)) {
+    if (!line.startsWith('data:')) continue;
+    const payload = line.slice(5).trim();
+    if (payload === '[DONE]') break;
+    let data: Record<string, unknown>;
+    try { data = rec(parseJson(payload)); } catch { continue; }
+    const usage = rec(data.usage);
+    if (usage.completion_tokens) yield { type: 'usage', promptTokens: num(usage.prompt_tokens), outputTokens: num(usage.completion_tokens), ...timingsOf(data) };
+    const choice = rec(list(data.choices)[0]);
+    const text = str(choice.text);
+    if (text) yield { type: 'text', text };
+    if (choice.finish_reason) finish = str(choice.finish_reason);
+  }
   yield { type: 'done', reason: finish === 'length' ? 'length' : 'stop' };
 }
 
