@@ -75,10 +75,11 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
 
 - **No empty window at launch**: the window shows a splash (the icon, a loading bar) from its first paint until
   the conversations and the files are drawn, then fades it out; after 15 s the splash goes whatever is drawn.
-- **Sidebar by state**: *Brouillons* (typed, not sent), *Erreur* (a turn ended by an error: red outline, and a red
-  pill counting the messages to read), *Terminé* (answers not read yet, or read but active in the last 24 hours), *En veille* (waiting for a background
-  task), *Action demandée* (an approval or a question waiting), *En cours* and *Archivées* (idle for more than 24
-  hours; folded at each launch). Each card has its
+- **Sidebar by state**: *Brouillons* (typed, not sent), *Action demandée* (an approval or a question waiting),
+  *Erreur* (a turn ended by an error: red outline, and a red pill counting the messages to read), *À voir* (something
+  new: it stays there once opened, until you leave it), *En cours*, *En veille* (waiting for a background task),
+  *Terminées* (seen, active in the last 24 hours) and *Archivées* (idle for more than 24 hours; folded at each
+  launch). Two conversations side by side make one card, listed in the project of each. Each card has its
   title, project and date, and a pill for what waits (orange for approvals, blue for answers to read). ⇧⌘S folds the
   sidebars.
 - **Several at once**: switching conversation does not stop the one shown; it goes on in the background and comes
@@ -133,8 +134,14 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
   Right click: a new file, a new folder, the folder in the Finder.
 - **Side panel's width**: its left edge drags to widen or narrow it (the conversation keeps its minimum width; a
   double click goes back to the default); the width is kept for every panel. In a split view the panel covers a pane.
-- **Each conversation its own side panel**: what it showed (its files in their tabs, a sub-agent, a diff) leaves with
-  it, and comes back when it is shown again; a new conversation starts without one. Not in a split view.
+- **Tabs, per project**: the side panel's bar holds the project's files and its web pages. A click on a file replaces
+  the last one shown, a middle click (or a link) opens it in a tab of its own, "＋" opens a web page. The panel stays as
+  it is from one conversation of the project to another, and each project finds its own again. Two conversations side
+  by side of two projects: the tabs of both, each project's behind its icon. Closing the panel keeps its tabs. A
+  sub-agent or a diff stays with its conversation.
+- **Address bar** (the browser's, or a click on the path of the file shown): it suggests the open tabs, the pages
+  visited, the project's files and a Google search, and completes the addresses known. ↑ ↓ ↩ choose, ⌘↩ opens in a new
+  tab (`src/renderer/suggest.ts`).
 - **Viewer**: syntax highlighting, images, Markdown formatted (with a "Code" button for the source); paths in the
   agent's actions are clickable. Text files can be edited there and saved.
 - **Git**, the second section of the files card (⇧⌘G, ⇧⌘F back to the files): "Synchroniser" (fast-forward only; a
@@ -148,14 +155,14 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
   `watch`… : it runs until stopped). The lower half lists the processes started, from any project: state, exit code,
   the server's address (opens in Poney's browser panel, ⌥ click in the system's), their output on a click, and a button to stop them (the whole process
   group: SIGTERM, then SIGKILL). They are stopped when Poney quits (`src/scripts.ts`).
-- **Browser panel** (the globe at the top right, or ⇧⌘B): a web browser in the side panel, one page per
-  conversation, which follows it like its other panels. Address bar (a search when it is not an address), back,
-  forward, reload, and a button for the system's browser. Select a passage of a page: "❝ Citer" puts it in the input
+- **Browser panel** (the globe at the top right, or ⇧⌘B): a web browser in the side panel, its tabs per project and
+  kept across launches (8 pages awake at once, the others load again when shown). Back, forward, reload, and a button
+  for the system's browser. Select a passage of a page: "❝ Citer" puts it in the input
   as a quote, under a link to the page. ⌘F searches the page (↩ next, ⇧↩ previous, Esc closes). Cookies and logins are kept (partition `persist:browser`); sites get no
-  permission (camera, notifications…), new windows open in place.
+  permission (camera, notifications…), new windows open in a tab.
 - **The harnesses test in it**: Claude gets ten tools (`mcp__poney__browser_navigate`, `_snapshot`, `_click`,
   `_type`, `_press`, `_scroll`, `_screenshot`, `_evaluate`, `_console`, `_wait`) from a small MCP server on
-  127.0.0.1 with a token, one address per conversation, so each drives its own page; they need no approval, and the
+  127.0.0.1 with a token, one address per conversation, so each drives its own tab of the project (the one in view when you send a message, if no other agent is at work in it); they need no approval, and the
   panel opens when its conversation is shown with no other panel open. Clicks and keys are real input events. A
   closed panel is parked transparent under the window, still drawn, so a page can be captured while the user is
   elsewhere (and Chromium is told not to stop drawing a hidden window) (`src/browser.ts`, `src/browser-mcp.ts`).

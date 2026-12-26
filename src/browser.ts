@@ -1,5 +1,5 @@
-// The browser panel's pages, driven from the main process: each conversation has its own page (a <webview>
-// of the window), which the harnesses drive through src/browser-mcp.ts. Clicks and keys are real input events
+// The browser panel's pages, driven from the main process: each conversation has the tab it drives (a <webview>
+// of the window, among its project's), which the harnesses drive through src/browser-mcp.ts. Clicks and keys are real input events
 // (sendInputEvent), not page scripts: a page sees them as a user's.
 import { webContents, type WebContents } from 'electron';
 import type { BrowserDriver } from './browser-mcp.ts';
@@ -61,6 +61,7 @@ export class ElectronBrowsers implements BrowserDriver {
   guests: Map<string, number>; // conversation -> its page's webContents id
   logs: Map<number, string[]>; // webContents id -> its console since it loaded
   waiters: Map<string, ((id: number) => void)[]>;
+  drivenAt: Map<number, number>; // webContents id -> when a harness last asked something of it
   ensure: (key: string) => void; // asks the window for the conversation's page
   used: (key: string, url: string) => void; // tells the window a harness moved it
 
@@ -68,15 +69,21 @@ export class ElectronBrowsers implements BrowserDriver {
     this.guests = new Map();
     this.logs = new Map();
     this.waiters = new Map();
+    this.drivenAt = new Map();
     this.ensure = ensure;
     this.used = used;
   }
 
-  /** The window made the page of a conversation (or made it again). */
+  /** A harness is at work in this page: what it opens is of its doing. */
+  driven(id: number) {
+    return Date.now() - (this.drivenAt.get(id) ?? 0) < 3000;
+  }
+
+  /** The tab a conversation drives: its page made (or made again), or another tab. */
   attach(key: string, id: number) {
     const wc = webContents.fromId(id);
     if (!wc || wc.getType() !== 'webview') return;
-    for (const [k, v] of this.guests) if (v === id && k !== key) this.guests.delete(k); // (a draft's page, now its conversation's)
+    for (const [k, v] of this.guests) if (v === id && k !== key) this.guests.delete(k); // (one conversation drives a tab)
     this.guests.set(key, id);
     if (!this.logs.has(id)) {
       this.logs.set(id, []);
@@ -89,6 +96,7 @@ export class ElectronBrowsers implements BrowserDriver {
       wc.on('did-start-navigation', (_e, _url, inPage, mainFrame) => { if (mainFrame && !inPage) this.logs.set(id, []); });
       wc.on('destroyed', () => {
         this.logs.delete(id);
+        this.drivenAt.delete(id);
         for (const [k, v] of this.guests) if (v === id) this.guests.delete(k);
       });
     }
@@ -100,7 +108,10 @@ export class ElectronBrowsers implements BrowserDriver {
   async page(key: string): Promise<WebContents> {
     const id = this.guests.get(key);
     const wc = id === undefined ? undefined : webContents.fromId(id);
-    if (wc && !wc.isDestroyed()) return wc;
+    if (wc && !wc.isDestroyed()) {
+      this.drivenAt.set(wc.id, Date.now());
+      return wc;
+    }
     const got = new Promise<number>((resolve, reject) => {
       const list = this.waiters.get(key) ?? [];
       list.push(resolve);
@@ -110,6 +121,7 @@ export class ElectronBrowsers implements BrowserDriver {
     this.ensure(key);
     const page = webContents.fromId(await got);
     if (!page) throw new Error('Le navigateur de Poney a été fermé.');
+    this.drivenAt.set(page.id, Date.now());
     return page;
   }
 

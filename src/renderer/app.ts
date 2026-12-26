@@ -17,6 +17,7 @@ import DOMPurify from '../../node_modules/dompurify/dist/purify.es.mjs';
 import type { Api } from '../preload.cts';
 import { isGithub, repoName } from '../remote-url.ts';
 import { browserUrl } from '../browser-url.ts';
+import { bareUrl, noteVisit, rankFiles, suggest, type Suggestion, type VisitedPage } from './suggest.ts';
 import type { RemotesStatus } from '../ipc.ts';
 import type { AntigravityStatus, AppAlert, Attached, ClaudeAccount, ClaudeStatus, FileStates, ListedSkill, ModelGroup, OpeningApps, SessionApproval, SessionEvent, SessionView, SystemPromptView } from '../ipc.ts';
 import type { TorStatus } from '../agent/tor.ts';
@@ -474,6 +475,7 @@ function renderSettings() {
     else el.value = String(config[el.name] ?? '');
   }
   if (Boolean(torTimer) !== Boolean(settings.config.torEnabled)) scheduleTorStatus();
+  fitPanel();
 }
 /** What a pane shows of the settings: the input's switches, its project, its model. */
 function renderPaneSettings() {
@@ -2130,6 +2132,7 @@ async function sendMessage(text: string) {
     if (!calm) composer.animate([{ transform: from }, { transform: 'none' }], { duration: 420, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
   }
   setRunning(true);
+  driveShownTab();
   try {
     await window.api.send(text, turnId, viewing());
     viewerSelection = null; // (said once)
@@ -2177,10 +2180,11 @@ async function updateSkillMenu() {
 // The file picked is attached, and @path stays in the text: the request can speak of it.
 let menuKind: 'skill' | 'file' = 'skill';
 let fileMatches: string[] = [];
-let fileList: { at: number; files: string[] } | null = null;
+let fileList: { at: number; dir: string; files: string[] } | null = null;
 /** The project's files (read again after a while: the project changes). */
 async function projectFileList(): Promise<string[]> {
-  if (!fileList || Date.now() - fileList.at > 10_000) fileList = { at: Date.now(), files: await window.api.projectFiles().catch((): string[] => []) };
+  const dir = viewDir() || activeDir();
+  if (!fileList || fileList.dir !== dir || Date.now() - fileList.at > 10_000) fileList = { at: Date.now(), dir, files: await window.api.projectFiles().catch((): string[] => []) };
   return fileList.files;
 }
 /** The @path being typed where the cursor is, if any. */
@@ -2188,18 +2192,6 @@ function fileToken() {
   const before = input.value.slice(0, input.selectionStart);
   const m = before.match(/(?:^|\s)@([^\s@]*)$/);
   return m ? { query: m[1], start: before.length - m[1].length - 1 } : null;
-}
-/** The files whose name starts with the query, then contains it, then whose path does; the shortest first. */
-function rankFiles(files: string[], query: string): string[] {
-  const q = query.toLowerCase();
-  const scored: [number, string][] = [];
-  for (const f of files) {
-    const lower = f.toLowerCase();
-    const base = lower.slice(lower.lastIndexOf('/') + 1);
-    const score = !q ? 0 : base.startsWith(q) ? 0 : base.includes(q) ? 1 : lower.includes(q) ? 2 : -1;
-    if (score >= 0) scored.push([score, f]);
-  }
-  return scored.sort((a, b) => a[0] - b[0] || a[1].length - b[1].length || a[1].localeCompare(b[1])).slice(0, 40).map((x) => x[1]);
 }
 async function updateFileMenu() {
   const token = fileToken();
@@ -2583,7 +2575,7 @@ quoteBtn.addEventListener('mousedown', (e) => e.preventDefault()); // keep the s
 quoteBtn.onclick = () => {
   if (quoteFromPage) {
     const { text, from, key } = quoteFromPage;
-    const p = shownPanes().find((x) => sessionOf(x) === key) ?? focused; // (the conversation the page is of)
+    const p = shownPanes().find((x) => sessionOf(x) === key) ?? focused; // (the conversation of the page's project)
     focusPane(p);
     return inPane(p, () => quoteText(text, from));
   }
@@ -3010,7 +3002,6 @@ let viewerPane: Pane | null = null; // (the pane whose project the file shown is
 function closePanelsOfPane() {
   if (livePane === pane) closeLivePanel();
   if (panelPane === pane) closeAgentPanel();
-  if (split) closeTabsOf(pane); // (perhaps of another project)
 }
 
 function liveCard(b: Bubble) {
@@ -3055,7 +3046,8 @@ function closeLivePanel() {
 }
 $<HTMLButtonElement>('livePanelClose').onclick = closeLivePanel;
 
-// ---------- the browser panel: each conversation's own page, which its harness can drive too ----------
+// ---------- the browser panel: each project's web pages, in the same tabs as its files ----------
+// The harness of a conversation drives one of its project's tabs (its own, or the one the user shows it).
 /** The <webview> element's methods used here (Electron's tag; its type is not in the window's). */
 interface Webview extends HTMLElement {
   getURL(): string;
@@ -3075,7 +3067,12 @@ interface Webview extends HTMLElement {
 const browserPanel = $('browserPanel');
 const browserBody = $('browserBody');
 const browserUrlInput = $<HTMLInputElement>('browserUrl');
-const pages = new Map<string, Webview>(); // conversation -> its page (the last used last)
+/** A web page in a tab; `page` is null while it sleeps (not opened since the launch, or let go for others): shown, it loads. `agent`: opened by a harness, not kept across launches (else they pile up). */
+interface PageTab { kind: 'page'; n: number; dir: string; url: string; title: string; page: Webview | null; usedAt: number; agent?: boolean }
+let pageTabs: PageTab[] = [];
+let shownPage: PageTab | null = null; // the tab the browser panel shows
+const lastPage = new Map<string, PageTab>(); // project folder -> its page shown last
+const drivers = new Map<string, PageTab>(); // conversation -> the tab its harness drives
 const ready = new WeakSet<Webview>(); // (its methods answer from its first dom-ready)
 // The last load of a page, when it failed: Electron draws nothing then, not even an error page.
 const failures = new WeakMap<Webview, { url: string; code: number; name: string }>();
@@ -3088,27 +3085,51 @@ function failureText(code: number) {
   if (code <= -200 && code > -300) return 'Le certificat de ce site n’est pas valide.';
   return 'La page n’a pas pu s’ouvrir.';
 }
-let browserKey: string | null = null; // the conversation whose page the panel shows
 let parkTimer: ReturnType<typeof setTimeout> | undefined;
-const MAX_PAGES = 8;
+const MAX_PAGES = 8; // (awake at once; the tabs themselves have no limit)
 const browserShown = () => !browserPanel.classList.contains('hidden');
-const currentPage = () => (browserKey === null ? undefined : pages.get(browserKey));
+const currentPage = () => shownPage?.page ?? undefined;
 const pageUrl = (w: Webview | undefined) => (w && ready.has(w) ? w.getURL() : w?.getAttribute('src') ?? '');
 
-/** The conversation's page, made if it has none (the main process is told its id, for the harness). */
-function pageOf(key: string): Webview {
-  const had = pages.get(key);
-  if (had) {
-    pages.delete(key);
-    pages.set(key, had);
-    return had;
-  }
+// The tabs and the pages visited are kept across launches (the tabs asleep until they are shown).
+let visited: VisitedPage[] = [];
+try {
+  visited = list(JSON.parse(localStorage.getItem('browserHistory') ?? '[]')).map(rec).map((p) => ({ url: str(p.url), title: str(p.title), dir: str(p.dir), at: num(p.at), count: num(p.count) })).filter((p) => p.url);
+  pageTabs = list(JSON.parse(localStorage.getItem('browserTabs') ?? '[]')).map(rec).filter((t) => str(t.url)).map((t, i) => ({ kind: 'page', n: i, dir: str(t.dir), url: str(t.url), title: str(t.title), page: null, usedAt: 0 }));
+} catch {}
+let keepTimer: ReturnType<typeof setTimeout> | undefined;
+function keepPages() {
+  clearTimeout(keepTimer);
+  keepTimer = setTimeout(() => {
+    try {
+      localStorage.setItem('browserHistory', JSON.stringify(visited));
+      localStorage.setItem('browserTabs', JSON.stringify(pageTabs.filter((t) => !t.agent && /^https?:/.test(t.url)).map(({ dir, url, title }) => ({ dir, url, title }))));
+    } catch {}
+  }, 300);
+}
+const isBlank = (t: PageTab) => !t.url || t.url === 'about:blank';
+const isRunning = (key: string) => Boolean(everyConversation.find((c) => c.id === key)?.running);
+/** The conversation whose harness is at work in a tab, if any. */
+const busyIn = (t: PageTab) => [...drivers].find(([key, x]) => x === t && isRunning(key))?.[0];
+
+function newPageTab(dir: string, { url = '', beside }: { url?: string; beside?: PageTab } = {}): PageTab {
+  const tab: PageTab = { kind: 'page', n: beside ? placeAfter(beside.n) : placeAfter(), dir, url, title: '', page: null, usedAt: Date.now() };
+  pageTabs.push(tab);
+  return tab;
+}
+
+/** The page of a tab, made if it sleeps (the main process is told its id, for the harness that drives it). */
+function wake(tab: PageTab): Webview {
+  tab.usedAt = Date.now();
+  if (tab.page) return tab.page;
   const page = document.createElement('webview') as Webview;
   page.setAttribute('partition', 'persist:browser');
-  page.setAttribute('src', 'about:blank');
+  page.setAttribute('allowpopups', ''); // (asked of the main process, which denies the window: the page opens in a tab)
+  page.setAttribute('src', tab.url || 'about:blank');
   page.addEventListener('dom-ready', () => {
-    if (!ready.has(page)) void window.api.browserAttach(key, page.getWebContentsId());
+    const first = !ready.has(page);
     ready.add(page);
+    if (first) for (const [key, t] of drivers) if (t === tab) void window.api.browserAttach(key, page.getWebContentsId());
     if (page === currentPage()) renderBrowserHead();
   });
   page.addEventListener('did-start-loading', () => failures.delete(page)); // (before the panel is drawn again)
@@ -3116,29 +3137,53 @@ function pageOf(key: string): Webview {
     const f = rec(e);
     if (f.isMainFrame !== true || num(f.errorCode) === -3) return; // (-3: cut short by another load)
     failures.set(page, { url: str(f.validatedURL), code: num(f.errorCode), name: str(f.errorDescription) });
+    tab.url = str(f.validatedURL);
+    tab.title = '';
+    renderTabs();
     if (page === currentPage()) renderBrowserHead();
+  });
+  const moved = (e: Event) => {
+    const url = str(rec(e).url);
+    if (rec(e).isMainFrame === false || !url) return;
+    if (url !== tab.url) tab.title = '';
+    tab.url = url;
+    if (/^https?:/.test(url) && !failures.has(page)) visited = noteVisit(visited, { url, title: tab.title, dir: tab.dir, at: Date.now() });
+    keepPages();
+    renderTabs();
+  };
+  page.addEventListener('did-navigate', moved);
+  page.addEventListener('did-navigate-in-page', moved);
+  page.addEventListener('page-title-updated', (e) => {
+    if (isBlank(tab) || failures.has(page)) return;
+    tab.title = str(rec(e).title);
+    const visit = visited.find((v) => v.url === tab.url && v.dir === tab.dir);
+    if (visit) visit.title = tab.title;
+    keepPages();
+    renderTabs();
   });
   for (const ev of ['did-navigate', 'did-navigate-in-page', 'page-title-updated', 'did-start-loading', 'did-stop-loading']) {
     page.addEventListener(ev, () => { if (page === currentPage()) renderBrowserHead(); });
   }
   page.addEventListener('ipc-message', (e) => onPageMessage(page, e));
-  page.addEventListener('focus', () => { findZone = 'browser'; }); // (a click in the page is not seen here)
+  page.addEventListener('focus', () => { findZone = 'browser'; hideAddressMenu(); }); // (a click in the page is not seen here)
   page.addEventListener('found-in-page', (e) => onFoundInPage(page, e));
   page.addEventListener('did-navigate', () => { if (page === findPage) closeFind(); }); // (another page: its matches are gone)
   browserBody.appendChild(page);
-  pages.set(key, page);
-  for (const [k, old] of pages) { // (too many: the least used go, never the one shown)
-    if (pages.size <= MAX_PAGES) break;
-    if (old === currentPage() || old === page) continue;
-    old.remove();
-    pages.delete(k);
-  }
+  tab.page = page;
+  // (too many awake: the least used sleeps, never the one shown nor one a harness is at work in)
+  const idle = pageTabs.filter((t) => t.page && t !== tab && t !== shownPage && !busyIn(t)).sort((a, b) => a.usedAt - b.usedAt);
+  for (let n = pageTabs.filter((t) => t.page).length; n > MAX_PAGES && idle.length; n--) sleepPage(idle.shift()!);
   return page;
+}
+function sleepPage(tab: PageTab) {
+  if (tab.page && tab.page === findPage) closeFind();
+  tab.page?.remove();
+  tab.page = null;
 }
 
 function renderBrowserHead() {
   const page = currentPage();
-  const url = pageUrl(page);
+  const url = pageUrl(page) || shownPage?.url || '';
   const blank = !url || url === 'about:blank';
   if (document.activeElement !== browserUrlInput) browserUrlInput.value = blank ? '' : url;
   const live = Boolean(page && ready.has(page));
@@ -3159,38 +3204,94 @@ function renderBrowserHead() {
     error.querySelector('.browser-error-title')!.textContent = failureText(failed.code);
     error.querySelector('.browser-error-detail')!.textContent = `${failed.url.replace(/\/$/, '')} · ${failed.name}`;
   }
-  for (const w of pages.values()) w.classList.toggle('current', w === page);
+  for (const t of pageTabs) t.page?.classList.toggle('current', t.page === page);
   const btn = $<HTMLButtonElement>('browserBtn');
   btn.setAttribute('aria-pressed', String(browserShown()));
   btn.dataset.tip = `${browserShown() ? 'Fermer' : 'Ouvrir'} le navigateur (${shortcutText(SHORTCUTS.showBrowser)})`;
 }
 
-/** Opens the panel on the page of a conversation (the one worked in by default), at an address if one is given. */
-function openBrowser({ url, key = sessionOf(focused) ?? '' }: { url?: string; key?: string } = {}) {
-  if (!key) return;
+/** The folder whose tabs a new page joins: the project looked at. */
+const panelDir = () => viewDir() || activeDir();
+
+/** Opens the browser: at an address (its server's tab if one is open), else on the project's last page, or a new one. */
+function openBrowser({ url }: { url?: string } = {}) {
+  const dir = panelDir();
+  const own = pageTabs.filter((t) => t.dir === dir);
+  const last = lastPage.get(dir);
+  if (!url) return showPage(last && own.includes(last) ? last : own[0] ?? newPageTab(dir), { typing: true });
+  const same = own.find((t) => t.url.startsWith(`${new URL(url).origin}/`));
+  if (!same) return openPage(url);
+  const again = same === shownPage && browserShown();
+  showPage(same);
+  if (again || (same.page && failures.has(same.page))) loadInPage(wake(same), url);
+}
+/** An address in a tab of its own (the one shown, if it is blank). */
+function openPage(url: string, { dir = panelDir(), beside, behind = false }: { dir?: string; beside?: PageTab; behind?: boolean } = {}) {
+  const blank = !beside && shownPage?.dir === dir && isBlank(shownPage) ? shownPage : null;
+  const tab = blank ?? newPageTab(dir, { url, beside });
+  if (blank) loadInPage(wake(blank), url);
+  if (!behind) return showPage(tab);
+  wake(tab);
+  keepPages();
+  renderTabs();
+}
+
+/** The panel on a page's tab. `typing`: a blank one, asked for by the user, puts the cursor in the address bar. */
+function showPage(tab: PageTab, { typing = false } = {}) {
+  const fromFile = !$('viewer').classList.contains('hidden');
+  if (fromFile && !leaveEditor(null)) return; // (a file being edited stays: the user said so)
+  if (fromFile || browserShown()) swapPanel();
   closeViewer();
-  if (!$('viewer').classList.contains('hidden')) return; // (a file being edited stays: the user said so)
   closeAgentPanel();
   closeDiffPanel();
   if (liveBubble) closeLivePanel();
-  browserKey = key;
-  const page = pageOf(key);
+  if (findPage && findPage !== tab.page) closeFind();
+  if (quoteFromPage) hideQuoteBtn();
+  hideAddressMenu();
+  if (tab !== shownPage) browserUrlInput.blur(); // (what was typed there was for the other tab)
+  shownPage = tab;
+  lastPage.set(tab.dir, tab);
+  wake(tab);
   clearTimeout(parkTimer);
   browserPanel.classList.remove('parked', 'hidden');
-  if (url) loadInPage(page, url);
   renderBrowserHead();
-  if (!url && (!pageUrl(page) || pageUrl(page) === 'about:blank')) setTimeout(() => browserUrlInput.focus(), 60);
+  renderTabs();
+  if (typing && isBlank(tab)) setTimeout(() => { if (shownPage === tab && browserShown()) browserUrlInput.focus(); }, 60);
 }
 
-function closeBrowser() {
+/** From a tab to one of the other kind, the panel stays in place: no slide of one out and the other in. */
+function swapPanel() {
+  layout.classList.add('swapping');
+  requestAnimationFrame(() => requestAnimationFrame(() => layout.classList.remove('swapping')));
+}
+
+/** `now`: another panel takes its place at once. */
+function closeBrowser({ now = false } = {}) {
   if (!browserShown()) return;
   if (quoteFromPage) hideQuoteBtn();
   if (findPage) closeFind();
+  hideAddressMenu();
   browserPanel.classList.add('hidden');
   currentPage()?.blur(); // (else the keys still go to the page, out of sight)
   clearTimeout(parkTimer);
-  parkTimer = setTimeout(() => browserPanel.classList.add('parked'), 300); // (after it faded out)
+  if (now) browserPanel.classList.add('parked');
+  else parkTimer = setTimeout(() => browserPanel.classList.add('parked'), 300); // (after it faded out)
   renderBrowserHead();
+}
+
+/** A conversation's harness drives this tab from now on (and no other conversation's does). */
+function drive(key: string, tab: PageTab) {
+  for (const [k, t] of drivers) if (t === tab && k !== key) drivers.delete(k);
+  drivers.set(key, tab);
+  const page = wake(tab);
+  if (ready.has(page)) void window.api.browserAttach(key, page.getWebContentsId());
+}
+/** A message sent with a page of the project in view: that page is the one the harness is asked about. */
+function driveShownTab() {
+  const key = sessionOf(pane);
+  if (!key || !shownPage || !browserShown() || shownPage.dir !== activeDir()) return;
+  const other = busyIn(shownPage);
+  if (!other || other === key) drive(key, shownPage);
 }
 
 function loadInPage(page: Webview, input: string) {
@@ -3200,7 +3301,7 @@ function loadInPage(page: Webview, input: string) {
 }
 
 $<HTMLButtonElement>('browserBtn').onclick = () => (browserShown() ? closeBrowser() : openBrowser());
-$<HTMLButtonElement>('browserClose').onclick = closeBrowser;
+$<HTMLButtonElement>('browserClose').onclick = () => closeBrowser();
 $<HTMLButtonElement>('browserBack').onclick = () => currentPage()?.goBack();
 $<HTMLButtonElement>('browserForward').onclick = () => currentPage()?.goForward();
 $<HTMLButtonElement>('browserReload').onclick = () => {
@@ -3215,35 +3316,43 @@ $<HTMLButtonElement>('browserRetry').onclick = () => {
   if (page && failed) loadInPage(page, failed.url);
 };
 $<HTMLButtonElement>('browserExternal').onclick = () => void window.api.browserExternal(pageUrl(currentPage()));
-$<HTMLFormElement>('browserForm').onsubmit = (e) => {
-  e.preventDefault();
-  const page = currentPage();
-  if (!page || !browserUrlInput.value.trim()) return;
-  loadInPage(page, browserUrlInput.value);
-  browserUrlInput.blur();
-  page.focus();
-};
-browserUrlInput.addEventListener('focus', () => browserUrlInput.select());
-browserUrlInput.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
-  e.stopPropagation();
-  browserUrlInput.blur();
-  renderBrowserHead();
-});
 // Another side panel opening: the browser makes room for it (one side panel at a time).
 const browserMakesRoom = new MutationObserver(() => {
-  if (browserShown() && ['viewer', 'agentPanel', 'diffPanel', 'livePanel'].some((id) => !$(id).classList.contains('hidden'))) closeBrowser();
+  if (!browserShown() || !['viewer', 'agentPanel', 'diffPanel', 'livePanel'].some((id) => !$(id).classList.contains('hidden'))) return;
+  swapPanel();
+  closeBrowser({ now: true });
 });
 for (const id of ['viewer', 'agentPanel', 'diffPanel', 'livePanel']) browserMakesRoom.observe($(id), { attributes: true, attributeFilter: ['class'] });
 
-// A harness needs its conversation's page (made here, parked if the panel is closed), or moved it.
-window.api.onBrowserEnsure((key) => void pageOf(key));
+// A harness needs a page (made here, parked if the panel is closed): the tab it drives, else the project's last one
+// if no other conversation drives it, else a new one.
+window.api.onBrowserEnsure((key) => {
+  const shown = shownPanes().find((p) => sessionOf(p) === key);
+  const dir = shown ? inPane(shown, activeDir) : everyConversation.find((c) => c.id === key)?.workspace ?? '';
+  const own = drivers.get(key);
+  const last = lastPage.get(dir);
+  const free = last && pageTabs.includes(last) && ![...drivers].some(([k, t]) => t === last && k !== key);
+  let tab = own && pageTabs.includes(own) ? own : free ? last : undefined;
+  if (!tab) {
+    tab = newPageTab(dir);
+    tab.agent = true;
+  }
+  drive(key, tab);
+  renderTabs();
+});
 window.api.onBrowserUsed(({ key }) => {
-  if (browserShown() && browserKey === key) return renderBrowserHead();
+  const tab = drivers.get(key);
+  if (!tab) return;
+  if (browserShown() && shownPage === tab) return renderBrowserHead();
   // (its conversation in view, and no other panel open: the user sees it work)
   const inView = shownPanes().some((p) => sessionOf(p) === key);
   const panelOpen = browserShown() || ['viewer', 'agentPanel', 'diffPanel', 'livePanel'].some((id) => !$(id).classList.contains('hidden'));
-  if (inView && !panelOpen) openBrowser({ key });
+  if (inView && !panelOpen) showPage(tab);
+});
+// A page opens another (target="_blank", ⌘ click): a tab beside its own.
+window.api.onBrowserOpen(({ id, url, behind }) => {
+  const from = pageTabs.find((t) => t.page && ready.has(t.page) && t.page.getWebContentsId() === id);
+  if (from) openPage(url, { dir: from.dir, beside: from, behind: behind || from !== shownPage || !browserShown() });
 });
 
 // ⌘F typed in a page: the window does not see its keys, the app passes it on.
@@ -3254,7 +3363,7 @@ window.api.onBrowserFind((id) => {
   openFind();
 });
 
-// A selection in a page: the "Citer" button under it; the passage goes to its conversation's input, its page first.
+// A selection in a page: the "Citer" button under it; the passage goes to the input of its project's conversation, its page first.
 function onPageMessage(page: Webview, e: Event) {
   const { channel, args } = rec(e);
   if (channel !== 'selection') return;
@@ -3263,7 +3372,7 @@ function onPageMessage(page: Webview, e: Event) {
   if (!text || page !== currentPage() || !browserShown()) return void (quoteFromPage && hideQuoteBtn());
   const box = page.getBoundingClientRect();
   const title = str(sel.title).replace(/[[\]]/g, '').trim() || str(sel.url);
-  showQuoteAt(box.left + num(sel.right), box.top + num(sel.bottom), { text, from: `[${title}](${str(sel.url)})`, key: browserKey });
+  showQuoteAt(box.left + num(sel.right), box.top + num(sel.bottom), { text, from: `[${title}](${str(sel.url)})`, key: sessionOf(paneOfDir(shownPage?.dir ?? '') ?? focused) });
 }
 
 /** Draws the panel: the content being written, or the file with the block found and the new text. */
@@ -4501,24 +4610,25 @@ function relativeTime(ts: number) {
 let renaming = false; // a title is being edited: don't rebuild the list under the cursor
 
 // ---------- conversations, by where they stand ----------
-// Finished (answers not read yet, or the one shown that just finished), asleep until
-// a background task ends, waiting for an approval, working, then the archived ones: done and read.
+// What the user must act on, what has something new to see (it stays there while it is shown: read, then left, it is
+// finished), what goes on by itself, then the finished ones and the archived ones.
 const CATEGORIES = [
   { key: 'drafts', label: 'Brouillons' },
-  { key: 'failed', label: 'Erreur' },
-  { key: 'done', label: 'Terminé' },
-  { key: 'sleeping', label: 'En veille' },
   { key: 'waiting', label: 'Action demandée' },
+  { key: 'failed', label: 'Erreur' },
+  { key: 'news', label: 'À voir' },
   { key: 'busy', label: 'En cours' },
+  { key: 'sleeping', label: 'En veille' },
+  { key: 'done', label: 'Terminées' },
   { key: 'archived', label: 'Archivées', foldable: true },
 ];
 // (the conversation shown stays where it is: its text is a draft once the user leaves it)
 // Two conversations side by side make one card, in the most pressing of their two places.
-const PRIORITY = ['waiting', 'failed', 'busy', 'sleeping', 'done', 'drafts', 'archived'];
-// (read, it stays with the finished ones for a day after its last activity, then is archived)
+const PRIORITY = ['waiting', 'failed', 'news', 'busy', 'sleeping', 'done', 'drafts', 'archived'];
+// (it stays with the finished ones for a day after its last activity, then is archived)
 const ARCHIVE_AFTER = 24 * 3600_000;
 const category = (c: ConversationSummary) => c.draft ? 'drafts' : c.approvals ? 'waiting' : c.sleeping ? 'sleeping' : c.running ? 'busy' : c.failed ? 'failed'
-  : c.unread || c.finished || Date.now() - c.updatedAt <= ARCHIVE_AFTER ? 'done' : 'archived';
+  : c.unread || c.finished ? 'news' : Date.now() - c.updatedAt <= ARCHIVE_AFTER ? 'done' : 'archived';
 // (the archived ones folded at each launch; opened, they stay so until Poney quits)
 const collapsedCategories = new Set<string>(['archived']);
 try { localStorage.removeItem('collapsedCategories'); } catch {} // (it was kept across launches)
@@ -4576,7 +4686,8 @@ function setProjectFilter(key: string, dir = 0) {
   projectFilter = key;
   try { localStorage.setItem('projectFilter', key); } catch {}
   // A new conversation not started yet follows the project listed.
-  if ($('empty') && key !== ALL && key !== activeProject()) newConversationIn(key === OFF_KEY ? null : key, { keepText: true });
+  // (not in a split view: it is one of the two, where the user put it)
+  if ($('empty') && !split && !settings.active?.started && key !== ALL && key !== activeProject()) newConversationIn(key === OFF_KEY ? null : key, { keepText: true });
   refreshConversations({ slide: dir });
   syncView();
 }
@@ -4728,7 +4839,7 @@ async function syncFocusedView() {
   observed = next;
   greyChat(Boolean(next));
   await window.api.observeProject(next === OFF_KEY ? null : next);
-  closeViewer(); // (what was open belongs to the other project)
+  closeViewer(); // (what was open belongs to the other project; its tabs come back with it)
   closeDiffPanel();
   expanded.clear();
   refreshTree();
@@ -4825,14 +4936,15 @@ async function refreshConversations({ slide = 0 } = {}) {
   const leads = new Map<ConversationSummary, { card: PairCard; place?: string }>();
   const inPairs = new Set<ConversationSummary>();
   for (const pr of pairs) {
-    const card = { pair: pr, members: [pr.left, pr.right].map((id) => lastConversations.find((c) => c.id === id)) };
+    const card = { pair: pr, members: [pr.left, pr.right].map((id) => every.find((c) => c.id === id)) };
     const paired = card.members.filter((c): c is ConversationSummary => Boolean(c));
     for (const c of paired) inPairs.add(c);
-    if (!paired.some(inList)) continue;
+    // (listed in the project of each, and in a new one's, which is not in the list yet)
+    if (!paired.length || !projectsOf(card).some((k) => (projectFilter === ALL ? !isHiddenProject(k) : k === projectFilter))) continue;
     const lead = paired.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a));
     leads.set(lead, { card, place: PRIORITY.find((k) => paired.some((c) => category(c) === k)) });
   }
-  const all = lastConversations.filter((c) => leads.has(c) || (inList(c) && !inPairs.has(c)));
+  const all = every.filter((c) => leads.has(c) || (!isHiddenProject(projectOf(c)) && inList(c) && !inPairs.has(c)));
   const placeOf = (c: ConversationSummary) => (leads.has(c) ? leads.get(c)!.place : category(c));
   const list = $('convList');
   const before = slide ? null : sidebarPlaces();
@@ -4848,7 +4960,7 @@ async function refreshConversations({ slide = 0 } = {}) {
   const addButton = add.firstChild as HTMLElement;
   addButton.querySelector<HTMLElement>('.kbd')!.textContent = `${key}N`;
   addButton.onclick = async () => { await putPairAside(); newConversationHere(); };
-  middleClick(addButton, () => openBeside(null));
+  middleClick(addButton, () => openBeside(null, projectFilter)); // (in the project listed, whatever the other pane's is)
   list.appendChild(add);
   for (const cat of CATEGORIES) {
     const items = all.filter((c) => placeOf(c) === cat.key);
@@ -4919,7 +5031,7 @@ const newConversationHere = (key = defaultProject()) => newConversationIn(key ==
 
 /** A new conversation in a project folder, or outside any project (dir null). */
 async function newConversationIn(dir: string | null, { keepText = false } = {}) {
-  if (!leavePanel()) return false; // (a new conversation: no panel yet)
+  if (!leavePanel(dir ?? undefined)) return false;
   rememberScroll(); // (the conversation shown goes on in the background)
   // (only another project for the page of a new conversation: what is typed follows)
   const text = keepText ? input.value : '';
@@ -5132,52 +5244,60 @@ function showSession(view: SessionView) {
   transcript.scrollTop = typeof pos === 'number' ? pos : transcript.scrollHeight;
 }
 
-// Each conversation keeps its side panel: what it showed (its files, a sub-agent, a diff) leaves
-// with it, and comes back when it is shown again. (Not in a split view: the panel floats over a pane there.)
+// Each conversation keeps its own side panels (a sub-agent, a diff): they leave with it, and come back when it is
+// shown again. The files and web pages are the project's: the panel stays open from one of its conversations to
+// another, and each project finds its tab again. (Not in a split view: the panel floats over a pane there.)
 type KeptPanel =
-  | { kind: 'files'; tabs: string[]; shown: string; scroll: number }
   | { kind: 'agent'; id: number }
-  | { kind: 'diff'; file: Pick<GitFile, 'path' | 'oldPath'>; staged: boolean }
-  | { kind: 'browser' };
-const keptPanels = new Map<string, KeptPanel>();
-/** The panel of the conversation left: kept, then closed. False: a file being edited stays (the user said so). */
-function leavePanel(): boolean {
+  | { kind: 'diff'; file: Pick<GitFile, 'path' | 'oldPath'>; staged: boolean };
+const keptPanels = new Map<string, KeptPanel>(); // by conversation
+const projectPanels = new Map<string, Tab>(); // project folder -> the tab its panel showed when it was left
+/** The panel of the conversation left for one of the folder `to`: kept, then closed if it is another project's. False: a file being edited stays (the user said so). */
+function leavePanel(to: string | undefined): boolean {
   if (split) return true;
   const key = sessionOf(pane);
-  if (!leaveEditor(null)) return false;
-  const viewerShown = !$('viewer').classList.contains('hidden') && openPath;
-  const kept: KeptPanel | null = browserShown() ? { kind: 'browser' } : viewerShown ? { kind: 'files', tabs: viewerTabs.map((t) => t.path), shown: openPath!, scroll: $('viewerBody').scrollTop }
-    : shownAgent() !== null ? { kind: 'agent', id: shownAgent()! }
-      : diffFile ? { kind: 'diff', file: { path: diffFile.path, oldPath: diffFile.oldPath }, staged: diffFile.staged }
-        : null;
+  const stays = to === activeDir() && !shownFile()?.owner; // (a conversation's private file goes with it)
+  if (!stays && !leaveEditor(null)) return false;
+  const kept: KeptPanel | null = shownAgent() !== null ? { kind: 'agent', id: shownAgent()! }
+    : diffFile ? { kind: 'diff', file: { path: diffFile.path, oldPath: diffFile.oldPath }, staged: diffFile.staged }
+      : null;
   if (key) {
     if (kept) keptPanels.set(key, kept);
     else keptPanels.delete(key);
   }
-  closeViewer();
+  const tab = browserShown() ? shownPage : shownFile();
+  if (tab) projectPanels.set(activeDir(), tab);
+  else projectPanels.delete(activeDir());
   closeAgentPanel();
   closeDiffPanel();
   if (liveBubble) closeLivePanel();
+  if (stays) return true;
+  closeViewer();
   closeBrowser();
   return true;
 }
-/** The panel the conversation shown had when it was left. */
-async function restorePanel(key: string | null) {
-  const kept = !split && key ? keptPanels.get(key) : undefined;
-  if (!kept) return;
-  if (kept.kind === 'agent') return openAgentPanel(kept.id);
-  if (kept.kind === 'browser') return openBrowser({ key: key! });
-  if (kept.kind === 'diff') return openDiff({ ...kept.file, status: '' }, kept.staged);
-  for (const path of kept.tabs) await openFile(path, { tab: true });
-  if (openPath !== kept.shown) await openFile(kept.shown);
-  $('viewerBody').scrollTop = kept.scroll;
+/** The panel the conversation shown had when it was left, else its project's. */
+async function restorePanel(key: string) {
+  if (split) return;
+  const kept = keptPanels.get(key);
+  if (kept?.kind === 'agent') return openAgentPanel(kept.id);
+  if (kept) return openDiff({ ...kept.file, status: '' }, kept.staged);
+  const tab = projectPanels.get(activeDir());
+  if (tab && !browserShown() && !shownFile() && visibleTabs().includes(tab)) await showTab(tab);
+}
+/** A tab of a project no longer in view: the panel closes on it, and lists the tabs of those that are. */
+function fitPanel() {
+  if (browserShown() && shownPage && !visibleTabs().includes(shownPage)) closeBrowser();
+  const file = shownFile();
+  if (file && !visibleTabs().includes(file)) closeViewer();
+  renderTabs();
 }
 
 async function openConversation(id: string) {
   setTextMode(false); // (a conversation chosen: back to it)
   const there = shownPanes().find((p) => sessionOf(p) === id);
   if (there) return void focusPane(there); // (already shown)
-  if (!leavePanel()) return false;
+  if (!leavePanel(everyConversation.find((c) => c.id === id)?.workspace)) return false;
   rememberScroll(); // (the conversation shown goes on in the background)
   await flushDraft();
   let view;
@@ -5190,10 +5310,7 @@ async function openConversation(id: string) {
   const moved = view.settings.active?.cwd !== activeDir();
   settings = view.settings;
   renderSettings();
-  if (moved) {
-    expanded.clear();
-    closeViewer();
-  } else if (openPath?.startsWith('.poney/')) closeViewer(); // (the other conversation's private folder)
+  if (moved) expanded.clear();
   refreshTree(); // (each conversation has its own private folder)
   showSession(view);
   void restorePanel(id);
@@ -5244,6 +5361,7 @@ function focusPane(p: Pane) {
   for (const x of panes) x.root.classList.toggle('focused', x === p);
   renderSettings();
   renderConvHead();
+  void refreshConversations(); // (its row of the pair's card, in bold)
   refreshPromptBadge();
   refreshGauge();
 }
@@ -5447,6 +5565,16 @@ async function goTo(id: string) {
   return openConversation(id);
 }
 
+/** The projects of a pair, left then right (a new conversation's, of its pane). */
+function projectsOf({ pair: pr, members }: PairCard) {
+  const ids = [pr.left, pr.right];
+  return [...new Set(members.flatMap((c, i) => {
+    if (c) return [projectOf(c)];
+    const p = shownPanes().find((x) => sessionOf(x) === ids[i]);
+    return p ? [inPane(p, () => (offMode() ? OFF_KEY : activeDir()))] : [];
+  }))];
+}
+
 function pairItem({ pair: pr, members }: PairCard, cat: string) {
   const shown = pr === shownPair;
   const li = document.createElement('li');
@@ -5465,7 +5593,7 @@ function pairItem({ pair: pr, members }: PairCard, cat: string) {
     row.onclick = () => (shown ? focusPane(paneAt(side)) : showPair(pr, id));
   }
   const meta = li.appendChild(div('card-meta', '<span class="project"></span><span class="when"></span>'));
-  const projects = [...new Set(members.flatMap((c) => (c ? [projectOf(c)] : [])))];
+  const projects = projectsOf({ pair: pr, members });
   meta.querySelector<HTMLElement>('.project')!.innerHTML = projects.map((k) => `${projectGlyph(k)} ${esc(projectLabel(k || ''))}`).join(' · ');
   const latest = Math.max(...members.map((c) => c?.updatedAt ?? 0));
   meta.querySelector<HTMLElement>('.when')!.textContent = latest ? relativeTime(latest) : '';
@@ -5780,8 +5908,8 @@ async function moveEntry(entry: string, dir: string) {
     const [to] = await window.api.moveFiles([entry], dir);
     if (!to) return;
     const moved = (p: string) => (p === entry ? to : p.startsWith(`${entry}/`) ? to + p.slice(entry.length) : p);
-    for (const t of viewerTabs) t.path = moved(t.path);
-    if (openPath && moved(openPath) !== openPath) {
+    for (const t of viewerTabs) if (t.dir === viewDir()) t.path = moved(t.path);
+    if (openPath && openDir === viewDir() && moved(openPath) !== openPath) {
       openPath = moved(openPath);
       openFile(openPath, { keepScroll: true });
     }
@@ -6174,7 +6302,7 @@ async function refreshGit({ force = false } = {}) {
   try { await window.api.gitFetch(); } catch { return; } // (offline: the counts stay as they are)
   if (run === gitRefresh) refreshGit();
 }
-window.addEventListener('focus', () => refreshTree()); // (a commit made elsewhere; this refreshes Git too)
+window.addEventListener('focus', () => { if (settings) void refreshTree(); }); // (a commit made elsewhere; this refreshes Git too)
 
 function gitGroup(key: string, label: string, count: number) {
   const group = div(`group foldable git-group${collapsedGit.has(key) ? ' collapsed' : ''}`);
@@ -6551,89 +6679,277 @@ function viewing(): Viewing | null {
   return { path: openPath, ...(visible ? { visible } : {}), ...(viewerSelection ? { selection: viewerSelection } : {}) };
 }
 
-// ---------- the viewer's tabs: a middle click opens a file beside the one shown ----------
-/** The files open in the viewer (a bar shows from two), each read through its pane. */
+// ---------- the side panel's tabs: the project's files and its web pages, in one bar ----------
+// A click on a file replaces the last one shown, a middle click opens it in a tab of its own. Two conversations side
+// by side of two projects: the tabs of both, each project's behind its icon.
+/** A file open in the viewer. `owner`: the conversation of a private file (.poney/). */
 // (previewed: with a link's lines marked, the formatted view, until "Code" is asked for)
-let viewerTabs: { path: string; pane: Pane | null; scroll: number; dir: string | null; state?: string; lines?: Lines; previewed?: boolean }[] = [];
+interface FileTab { kind: 'file'; n: number; path: string; dir: string; owner: string | null; scroll: number; state?: string; lines?: Lines; previewed?: boolean }
+type Tab = FileTab | PageTab;
+let viewerTabs: FileTab[] = [];
+let openDir = ''; // (the project folder of the file shown, openPath)
+const lastFile = new Map<string, FileTab>(); // project folder -> its file shown last
+
+/** A tab's place in the bar: at its end, or just after another. */
+function placeAfter(n?: number) {
+  const all = [...viewerTabs, ...pageTabs].map((t) => t.n);
+  if (n === undefined) return Math.max(0, ...all) + 1;
+  const next = Math.min(...all.filter((x) => x > n));
+  return Number.isFinite(next) ? (n + next) / 2 : n + 1;
+}
+/** The pane whose conversation is in this folder, the one worked in first. */
+const paneOfDir = (dir: string) => [focused, ...shownPanes()].find((p) => inPane(p, activeDir) === dir) ?? null;
+/** The folder a file is read in, through a pane: the project looked at, or the pane's own. */
+const fileDir = (p: Pane) => (observed ? viewDir() : inPane(p, activeDir));
+/** The tab of the file in view, if the viewer is open. */
+const shownFile = () => ($('viewer').classList.contains('hidden') ? undefined : viewerTabs.find((t) => t.path === openPath && t.dir === openDir));
+/** The tabs of the projects in view, each project's together. */
+function visibleTabs(): Tab[] {
+  const own = [...new Set(shownPanes().map((p) => inPane(p, activeDir)))];
+  const dirs = observed && viewDir() ? [...new Set([...own, viewDir()])] : own;
+  // (another project looked at: the files are read there, the conversation's wait)
+  const files = viewerTabs.filter((t) => (!observed || t.dir === viewDir()) && (!t.owner || shownPanes().some((p) => sessionOf(p) === t.owner)));
+  return dirs.flatMap((dir) => [...files, ...pageTabs].filter((t) => t.dir === dir).sort((a, b) => a.n - b.n));
+}
+const pageName = (t: PageTab) => (isBlank(t) ? 'Nouvel onglet' : t.title || bareUrl(t.url));
+const PAGE_ICON = $('browserBtn').querySelector('svg')!.outerHTML.replace('<svg', '<svg class="file-icon"');
 
 function renderTabs() {
-  const bar = $('viewerTabs');
-  if (bar.querySelector('.rename-file')) return; // (a name being typed: drawn again after)
-  bar.classList.toggle('hidden', viewerTabs.length < 2);
-  bar.innerHTML = '';
-  for (const t of viewerTabs) {
-    const tab = document.createElement('div');
-    tab.className = 'viewer-tab' + (t.path === openPath ? ' active' : '') + (t.state ? ` gs-${t.state}` : ''); // (its Git state, as in the tree)
-    tab.title = t.path;
-    const name = t.path.split('/').pop() ?? t.path;
-    tab.innerHTML = `${fileIconSvg(name)}<span class="name">${esc(name)}</span><button class="ghost icon" title="Fermer">✕</button>`;
-    tab.onclick = () => { if (t.path !== openPath) openFile(t.path); };
-    tab.addEventListener('auxclick', (e) => { if (e.button === 1) closeTab(t.path); });
-    tab.querySelector('button')!.onclick = (e) => { e.stopPropagation(); closeTab(t.path); };
-    tab.ondblclick = () => startFileRename(tab.querySelector<HTMLElement>('.name')!, t.path, t.pane);
-    tab.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      showContextMenu(e.clientX, e.clientY, esc(name), [
-        { glyph: 'rename', label: 'Renommer…', run: () => startFileRename(tab.querySelector<HTMLElement>('.name')!, t.path, t.pane) },
-        { glyph: 'close', label: 'Fermer l’onglet', run: () => closeTab(t.path) },
-        '-',
-        { glyph: 'reveal', label: `Afficher dans ${FILE_MANAGER}`, run: () => inFilePane(t.pane, () => window.api.revealFile(t.path)) },
-        { glyph: 'openWith', label: 'Ouvrir avec…', run: () => openWithMenu(t.path, t.pane, e.clientX, e.clientY) },
-      ]);
-    });
-    bar.appendChild(tab);
+  const bars = [$('viewerTabs'), $('browserTabs')];
+  if (bars.some((b) => b.querySelector('.rename-file'))) return; // (a name being typed: drawn again after)
+  const tabs = visibleTabs();
+  const several = new Set(tabs.map((t) => t.dir)).size > 1;
+  const file = shownFile();
+  for (const bar of bars) {
+    const scroll = bar.scrollLeft;
+    const current = bar.id === 'viewerTabs' ? file : shownPage;
+    bar.replaceChildren();
+    for (const [i, t] of tabs.entries()) {
+      if (several && tabs[i - 1]?.dir !== t.dir) {
+        const p = paneOfDir(t.dir);
+        const key = p && inPane(p, offMode) ? OFF_KEY : t.dir;
+        const mark = bar.appendChild(div('tab-project', projectGlyph(key)));
+        mark.dataset.tip = projectLabel(key);
+      }
+      bar.appendChild(tabItem(t, t === current));
+    }
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'ghost icon tab-add';
+    add.textContent = '＋';
+    add.dataset.tip = 'Nouvel onglet web';
+    add.onclick = () => showPage(newPageTab(panelDir()), { typing: true });
+    bar.appendChild(add);
+    bar.scrollLeft = scroll;
+    const active = bar.querySelector<HTMLElement>('.active');
+    if (active && bar.dataset.shown !== String(current?.n)) active.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    bar.dataset.shown = String(current?.n);
   }
-  bar.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
-function closeTab(path: string) {
-  const at = viewerTabs.findIndex((t) => t.path === path);
-  if (at < 0 || (path === openPath && !leaveEditor(null))) return;
-  viewerTabs.splice(at, 1);
-  if (!viewerTabs.length) return closeViewer();
-  if (path === openPath) openFile(viewerTabs[Math.min(at, viewerTabs.length - 1)].path);
+function tabItem(t: Tab, active: boolean) {
+  const tab = document.createElement('div');
+  const name = t.kind === 'file' ? t.path.split('/').pop() ?? t.path : pageName(t);
+  tab.className = `viewer-tab ${t.kind}${active ? ' active' : ''}${t.kind === 'file' && t.state ? ` gs-${t.state}` : ''}`; // (a file's Git state, as in the tree)
+  tab.title = t.kind === 'file' ? t.path : isBlank(t) ? name : `${name}\n${t.url}`;
+  tab.innerHTML = `${t.kind === 'file' ? fileIconSvg(name) : PAGE_ICON}<span class="name">${esc(name)}</span><button class="ghost icon" type="button" title="Fermer">✕</button>`;
+  tab.onclick = () => { if (!active) void showTab(t); };
+  tab.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
+  tab.addEventListener('auxclick', (e) => { if (e.button === 1) closeTab(t); });
+  tab.querySelector('button')!.onclick = (e) => { e.stopPropagation(); closeTab(t); };
+  const label = tab.querySelector<HTMLElement>('.name')!;
+  if (t.kind === 'file') tab.ondblclick = () => startFileRename(label, t.path, paneOfDir(t.dir));
+  tab.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const others = visibleTabs().filter((x) => x !== t && x.dir === t.dir);
+    const closing: (MenuItem | '-')[] = [
+      { glyph: 'close', label: 'Fermer l’onglet', run: () => closeTab(t) },
+      { glyph: 'close', label: 'Fermer les autres onglets', disabled: !others.length, run: () => { void showTab(t); for (const x of others) closeTab(x); } },
+    ];
+    showContextMenu(e.clientX, e.clientY, esc(name), t.kind === 'file' ? [
+      { glyph: 'rename', label: 'Renommer…', run: () => startFileRename(label, t.path, paneOfDir(t.dir)) },
+      ...closing,
+      '-',
+      { glyph: 'reveal', label: `Afficher dans ${FILE_MANAGER}`, run: () => inFilePane(paneOfDir(t.dir), () => window.api.revealFile(t.path)) },
+      { glyph: 'openWith', label: 'Ouvrir avec…', run: () => openWithMenu(t.path, paneOfDir(t.dir), e.clientX, e.clientY) },
+    ] : [
+      ...closing,
+      '-',
+      { glyph: 'copy', label: 'Copier l’adresse', disabled: isBlank(t), run: () => navigator.clipboard.writeText(t.url) },
+      { glyph: 'open', label: 'Ouvrir dans le navigateur du système', disabled: !/^https?:/.test(t.url), run: () => window.api.browserExternal(t.url) },
+    ]);
+  });
+  return tab;
+}
+
+const showTab = (t: Tab) => (t.kind === 'page' ? showPage(t, { typing: true }) : openFile(t.path, { dir: t.dir }));
+
+/** A tab closed: if it was in view, its neighbor shows, or the panel closes with the last one. */
+function closeTab(t: Tab) {
+  const inView = t.kind === 'page' ? t === shownPage && browserShown() : t === shownFile();
+  if (inView && t.kind === 'file' && !leaveEditor(null)) return;
+  const before = visibleTabs();
+  const left = before.filter((x) => x !== t);
+  const next = left[Math.min(before.indexOf(t), left.length - 1)] as Tab | undefined;
+  if (t.kind === 'file') {
+    viewerTabs = viewerTabs.filter((x) => x !== t);
+    if (lastFile.get(t.dir) === t) lastFile.delete(t.dir);
+  } else {
+    if (inView && !next) closeBrowser();
+    pageTabs = pageTabs.filter((x) => x !== t);
+    if (lastPage.get(t.dir) === t) lastPage.delete(t.dir);
+    for (const [key, x] of drivers) if (x === t) drivers.delete(key);
+    // (the last one: gone once the panel has faded out with it)
+    if (inView && !next) setTimeout(() => sleepPage(t), 300); else sleepPage(t);
+    if (shownPage === t) shownPage = null;
+    keepPages();
+  }
+  if (!inView) return renderTabs();
+  if (next) return void showTab(next);
+  if (t.kind === 'file') closeViewer();
   else renderTabs();
 }
 
-/** The tabs read through a pane are closed (its conversation is no longer shown there). */
-function closeTabsOf(p: Pane) {
-  const kept = viewerTabs.filter((t) => t.pane !== p);
-  if (kept.length === viewerTabs.length) return;
-  if (!kept.length) return closeViewer();
-  const shown = kept.some((t) => t.path === openPath);
-  viewerTabs = kept;
-  if (shown) renderTabs();
-  else openFile(kept[0].path);
-}
-
+/** The viewer closes; its tabs stay, for when a file or a page of the project is shown again. */
 function closeViewer() {
   if (!leaveEditor(null)) return;
   closeDiffPanel();
+  const tab = shownFile();
+  if (tab) tab.scroll = $('viewerBody').scrollTop;
   viewerSelection = null;
   openPath = null;
-  viewerTabs = [];
-  renderTabs();
   $('viewer').classList.add('hidden');
+  renderTabs();
   document.querySelectorAll<HTMLElement>('.tree .node.active').forEach((n) => n.classList.remove('active'));
 }
 
-/** Opens a file in the viewer: in place of the one shown, or in a tab of its own beside it. */
-async function openFile(rel: string, { keepScroll = false, over, tab = false, edit = false, lines: marked, link = false, preview = true }: { keepScroll?: boolean; over?: Pane; tab?: boolean; edit?: boolean; lines?: Lines; link?: boolean; preview?: boolean } = {}) {
-  if (inTextMode() && !keepScroll) return void tmOpen(rel); // (the text mode works on the files: opened there)
-  if (!leaveEditor(rel)) return;
-  const body = $('viewerBody');
-  const shown = $('viewer').classList.contains('hidden') ? null : openPath;
-  const current = viewerTabs.find((t) => t.path === shown);
-  if (current && rel !== shown) current.scroll = body.scrollTop;
-  const existing = shown ? viewerTabs.find((t) => t.path === rel) : undefined;
-  const scroll = keepScroll && rel === shown ? body.scrollTop : rel === shown ? 0 : existing?.scroll ?? 0;
-  const marks = link ? marked : marked ?? existing?.lines; // (a tab shown again: the lines of its link still marked; a link, its own lines or none)
-  if (existing && !over) viewerPane = existing.pane; // (a tab of the other project stays read there)
-  else if (rel !== shown || over) {
-    viewerPane = paneOfFolder() ?? focused;
-    panelOver(over ?? paneForFile());
+// ---------- the address bar: what is typed opens a page, a file of the project, or a search ----------
+// In the browser's head; in the viewer's, a click on the file's path makes it one.
+const addressMenu = div('skill-menu address-menu hidden');
+let addressRows: Suggestion[] = [];
+let addressPick = 0;
+let addressAsked = 0; // (the last list asked for: an older one, slower, is dropped)
+let addressTabs: PageTab[] = []; // (the tabs its rows name)
+function hideAddressMenu() {
+  addressAsked++;
+  addressMenu.classList.add('hidden');
+}
+function renderAddressMenu() {
+  addressMenu.innerHTML = addressRows.map((r, i) => {
+    const [icon, name, more, hint] = r.kind === 'file' ? [fileIconSvg(r.path), r.path.split('/').pop() ?? r.path, r.path.split('/').slice(0, -1).join('/'), 'Fichier']
+      : r.kind === 'search' ? [menuIconSvg('search'), r.text, '', 'Rechercher sur Google']
+        : r.kind === 'go' ? [PAGE_ICON, bareUrl(r.url), '', 'Ouvrir']
+          : [PAGE_ICON, r.title || bareUrl(r.url), r.title ? bareUrl(r.url) : '', r.kind === 'tab' ? 'Aller à l’onglet' : ''];
+    return `<button type="button" tabindex="-1" class="skill-row file-row ${r.kind}${i === addressPick ? ' active' : ''}" data-i="${i}">${icon}<span class="skill-name">${esc(name)}</span><span class="skill-desc">${esc(more)}</span><span class="skill-author">${hint}</span></button>`;
+  }).join('');
+  addressMenu.querySelector('.active')?.scrollIntoView({ block: 'nearest' });
+}
+/** Suggestions under `field`; `complete`: the address known is written on after the cursor, selected. */
+async function suggestIn(field: HTMLInputElement, dir: string, complete: boolean) {
+  const asked = ++addressAsked;
+  const query = field.dataset.untouched === '1' ? '' : field.value;
+  const files = query ? await inPane(paneOfDir(dir) ?? focused, projectFileList) : [];
+  if (asked !== addressAsked || document.activeElement !== field) return; // (typed on meanwhile, or left)
+  addressTabs = pageTabs.filter((t) => t.dir === dir && t !== (field === browserUrlInput ? shownPage : null) && !isBlank(t));
+  const found = suggest({ query, tabs: addressTabs.map((t) => ({ url: t.url, title: pageName(t) })), history: visited, files, dir, now: Date.now() });
+  addressRows = found.rows;
+  addressPick = query ? 0 : -1;
+  if (complete && found.completion && field.selectionStart === field.value.length) {
+    field.value = query + found.completion;
+    field.setSelectionRange(query.length, field.value.length);
   }
+  if (!addressRows.length) return hideAddressMenu();
+  field.closest('.viewer')!.appendChild(addressMenu);
+  const form = field.parentElement!;
+  addressMenu.style.top = `${form.offsetTop + form.offsetHeight + 6}px`;
+  renderAddressMenu();
+  addressMenu.classList.remove('hidden');
+}
+function takeAddress(r: Suggestion, field: HTMLInputElement, dir: string, ownTab: boolean) {
+  const page = field === browserUrlInput ? shownPage : null;
+  hideAddressMenu();
+  field.blur();
+  if (r.kind === 'file') {
+    void openFile(r.path, { dir, tab: true });
+    if (page && isBlank(page)) closeTab(page); // (it was opened to find that file)
+    return;
+  }
+  if (r.kind === 'tab') return void showTab(addressTabs[r.at]);
+  if (!page || ownTab) return openPage(r.url, { dir });
+  loadInPage(wake(page), r.url);
+  page.page?.focus();
+}
+/** An input that suggests: its folder's pages and files; `leave`: the field left, back to what is shown. */
+function addressField(field: HTMLInputElement, dirOf: () => string, leave: () => void) {
+  let typedOn = false; // (a deletion is not completed again)
+  field.addEventListener('focus', () => {
+    field.dataset.untouched = '1';
+    field.select();
+    void suggestIn(field, dirOf(), false);
+  });
+  field.addEventListener('beforeinput', (e) => { typedOn = e.inputType === 'insertText'; });
+  field.addEventListener('input', () => {
+    delete field.dataset.untouched;
+    void suggestIn(field, dirOf(), typedOn);
+  });
+  field.addEventListener('blur', () => { hideAddressMenu(); leave(); });
+  field.addEventListener('keydown', (e) => {
+    const open = !addressMenu.classList.contains('hidden');
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && open) {
+      e.preventDefault();
+      const by = e.key === 'ArrowDown' ? 1 : -1;
+      addressPick = (addressPick + by + addressRows.length) % addressRows.length;
+      renderAddressMenu();
+    } else if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      const typed = field.value.trim();
+      if (!typed) return;
+      // (the list may be late on what is typed, or closed: then the text as it is)
+      const row = open && addressPick >= 0 ? addressRows[addressPick] : suggest({ query: typed, tabs: [], history: [], files: [], dir: '', now: 0 }).rows[0];
+      takeAddress(row, field, dirOf(), MAC ? e.metaKey : e.ctrlKey);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (open && !field.dataset.untouched) hideAddressMenu();
+      else field.blur();
+    }
+  });
+}
+addressMenu.addEventListener('mousedown', (e) => e.preventDefault()); // (the field keeps the focus)
+addressMenu.addEventListener('click', (e) => {
+  const row = e.target instanceof Element ? e.target.closest<HTMLElement>('[data-i]') : null;
+  const field = document.activeElement;
+  if (row && field instanceof HTMLInputElement) takeAddress(addressRows[Number(row.dataset.i)], field, field === browserUrlInput ? shownPage?.dir ?? panelDir() : openDir, MAC ? e.metaKey : e.ctrlKey);
+});
+addressField(browserUrlInput, () => shownPage?.dir ?? panelDir(), () => renderBrowserHead());
+$<HTMLFormElement>('browserForm').onsubmit = (e) => e.preventDefault();
+const viewerAddress = $<HTMLInputElement>('viewerAddress');
+addressField(viewerAddress, () => openDir, () => { $('viewerPath').classList.remove('hidden'); viewerAddress.parentElement!.classList.add('hidden'); });
+$('viewerPath').onclick = () => {
+  if (!openPath || editor || window.getSelection()?.toString()) return;
+  $('viewerPath').classList.add('hidden');
+  viewerAddress.parentElement!.classList.remove('hidden');
+  viewerAddress.value = openPath;
+  viewerAddress.focus();
+};
+
+/** Opens a file in the viewer: in place of the one shown, or in a tab of its own beside it. */
+async function openFile(rel: string, { keepScroll = false, over, tab = false, edit = false, lines: marked, link = false, preview = true, dir }: { keepScroll?: boolean; over?: Pane; tab?: boolean; edit?: boolean; lines?: Lines; link?: boolean; preview?: boolean; dir?: string } = {}) {
+  if (inTextMode() && !keepScroll) return void tmOpen(rel); // (the text mode works on the files: opened there)
+  const body = $('viewerBody');
+  const current = shownFile();
+  // (drawn again: in its own project; a tab, in the one given; else in the project the files card shows)
+  const home = dir ?? (keepScroll ? openDir : fileDir(paneOfFolder() ?? focused));
+  if (!leaveEditor(home === openDir ? rel : null)) return;
+  const existing = viewerTabs.find((t) => t.path === rel && t.dir === home);
+  const again = Boolean(existing) && existing === current;
+  if (current && !again) current.scroll = body.scrollTop;
+  const known = current || dir !== undefined ? existing : undefined; // (opened again from the tree after the panel closed: from its top, no mark left)
+  const scroll = keepScroll && again ? body.scrollTop : again ? 0 : known?.scroll ?? 0;
+  const marks = link ? marked : marked ?? known?.lines; // (a tab shown again: the lines of its link still marked; a link, its own lines or none)
+  viewerPane = paneOfDir(home) ?? focused;
+  if (over || !panelsOpen || !existing) panelOver(over ?? paneForFile());
   let read: Viewed;
   try {
     read = await inPane(viewerPane ?? focused, () => window.api.readFile(rel));
@@ -6642,29 +6958,35 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
     read = { path: rel, kind: 'error', message: errorMessage(e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '') };
   }
   const f = read;
-  if (f.path !== openPath) viewerSelection = null;
+  if (!again) viewerSelection = null;
   openPath = f.path;
-  const dir = inPane(viewerPane ?? focused, activeDir);
-  const entry = { path: f.path, pane: viewerPane, scroll, dir, state: dir === listedDir ? treeStates[f.path] : undefined, lines: marks, previewed: preview };
-  const at = viewerTabs.findIndex((t) => t.path === f.path);
-  const from = viewerTabs.findIndex((t) => t.path === shown);
-  if (at >= 0) {
-    viewerTabs[at].pane = viewerPane;
-    if (marked || link) { viewerTabs[at].lines = marked; viewerTabs[at].previewed = preview; } // (a link followed again: its lines, or none)
+  openDir = home;
+  let own = viewerTabs.find((t) => t.path === f.path && t.dir === home);
+  if (own) {
+    if (marked || link || !known) { own.lines = marked; own.previewed = preview; } // (a link followed again: its lines, or none)
+  } else {
+    const last = lastFile.get(home);
+    own = { kind: 'file', n: 0, path: f.path, dir: home, owner: f.path.startsWith('.poney/') ? sessionOf(viewerPane ?? focused) : null, scroll, state: home === listedDir ? treeStates[f.path] : undefined, lines: marks, previewed: preview };
+    const beside = tab && (current ?? (browserShown() ? shownPage : last));
+    own.n = !tab && last ? last.n : beside && beside.dir === home ? placeAfter(beside.n) : placeAfter();
+    if (!tab && last) viewerTabs = viewerTabs.filter((t) => t !== last); // (a click replaces the file shown)
+    viewerTabs.push(own);
   }
-  else if (from < 0) viewerTabs = [entry];
-  else if (tab) viewerTabs.splice(from + 1, 0, entry);
-  else viewerTabs[from] = entry; // (a click replaces the file shown)
-  renderTabs();
+  lastFile.set(home, own);
+  if (browserShown()) {
+    swapPanel();
+    closeBrowser({ now: true });
+  }
   if (panelAgent) closeAgentPanel(); // (one side panel at a time)
   if (liveBubble) closeLivePanel();
   closeDiffPanel();
   $('viewer').classList.remove('hidden');
+  renderTabs();
   const outside = f.kind !== 'error' && Boolean(f.outside);
   $('viewerPath').textContent = `\u200e${outside ? shortPath(f.path) : f.path}`; // (the mark keeps a leading dot first in the right-to-left line)
   $('viewerPath').title = outside ? `${f.path} — hors du projet, en lecture seule` : f.path;
   $('viewer').classList.toggle('outside', outside); // (no editing, no opening: only its folder)
-  if (f.path !== shown && !outside) showOpeners(f.path);
+  if (!again && !outside) showOpeners(f.path);
   document.querySelectorAll<HTMLElement>('.tree .node').forEach((n) => n.classList.toggle('active', n.dataset.path === f.path));
 
   const editable = f.kind === 'text' && !f.truncated && !outside;
@@ -6675,7 +6997,7 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
   const markdownFile = f.kind === 'text' && /\.(md|markdown|mdx)$/i.test(f.path);
   const proseFile = f.kind === 'text' && /\.txt$/i.test(f.path);
   $<HTMLButtonElement>('viewerMode').classList.toggle('hidden', !markdownFile && !proseFile);
-  const previewed = viewerTabs.find((t) => t.path === f.path)?.previewed;
+  const { previewed } = own;
   if ((markdownFile || proseFile) && f.kind === 'text' && (marks ? previewed : mdView === 'preview')) { // (a link's lines: formatted, whatever the setting is)
     $<HTMLButtonElement>('viewerMode').textContent = 'Code';
     $('viewerInfo').textContent = `${f.content.split('\n').length} lignes · ${formatSize(f.size)}${f.truncated ? ' · tronqué' : ''}`;
@@ -6830,9 +7152,9 @@ $<HTMLButtonElement>('viewerMode').onclick = () => {
   // (from what is shown, not the setting: a link's lines show formatted whatever the setting is)
   const toPreview = $<HTMLButtonElement>('viewerMode').textContent === 'Aperçu';
   mdView = toPreview ? 'preview' : 'code';
-  const tab = viewerTabs.find((t) => t.path === openPath);
+  const tab = shownFile();
   try { localStorage.setItem('mdView', mdView); } catch {}
-  if (openPath) void openFile(openPath, { lines: tab?.lines, preview: toPreview }); // (its link's lines stay in view)
+  if (openPath) void openFile(openPath, { lines: tab?.lines, preview: toPreview, dir: openDir }); // (its link's lines stay in view)
 };
 
 /** A path relative to the folder of `from` (both relative to the project), or null if outside or not a file. */
@@ -6983,9 +7305,10 @@ async function renameFile(rel: string, name: string, p: Pane | null) {
     alert(errorText(e));
     return renderTabs();
   }
-  for (const t of viewerTabs) if (t.path === rel) t.path = to;
+  const dir = fileDir(p ?? focused);
+  for (const t of viewerTabs) if (t.path === rel && t.dir === dir) t.path = to;
   if (editor?.path === rel) editor.path = to; // (a file renamed while edited: still edited, under its name)
-  if (openPath === rel) {
+  if (openPath === rel && openDir === dir) {
     openPath = to;
     openFile(to, { keepScroll: true });
   }
@@ -7001,7 +7324,8 @@ async function trashFile(rel: string) {
     alert(errorText(e));
     return;
   }
-  closeTab(rel);
+  const tab = viewerTabs.find((t) => t.path === rel && t.dir === viewDir());
+  if (tab) closeTab(tab);
   refreshTree();
 }
 $('viewerReveal').innerHTML = `${FILE_MANAGER_ICON}${FILE_MANAGER_NAME}`;

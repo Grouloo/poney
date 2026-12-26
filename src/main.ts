@@ -208,7 +208,7 @@ class Session {
     this.approvals = new Map(); // id -> { req, resolve }
     this.partial = null; // the answer being written: { id, text, thinking }
     this.unread = conv?.unread ?? 0; // answers finished in the background, not seen since (saved with the conversation)
-    this.finished = false; // finished while shown: stays with the finished ones until the user leaves it
+    this.finished = false; // something new in view: it stays with those to see until the user leaves it
     this.failed = conv?.failed ?? false; // its last turn ended on an error: until it is taken up again
     this.draft = conv?.draft ?? ''; // what is typed in the input, not sent
     this.askDraft = conv?.askDraft ?? null;
@@ -519,6 +519,7 @@ function seen(s: Session) {
     s.conv.unread = 0;
     store.save(s.conv, { touch: false });
   }
+  if (s.unread) s.finished = true; // (it stays with those to see until the user has read it and left)
   s.unread = 0;
   s.usedAt = Date.now();
   clearNotifications(s.key);
@@ -526,7 +527,7 @@ function seen(s: Session) {
 
 /** A session out of the window. It goes on; if it was empty and idle, it goes away. */
 function leave(s: Session) {
-  s.finished = false; // left: read, it goes to the archived ones
+  s.finished = false; // read, then left: it goes to the finished ones
   s.keepDraft();
   if (!s.conv && !s.running) s.close();
 }
@@ -937,7 +938,7 @@ handle('agent:resumeFrom', [isNumber, optional(isToolArgs)], (actId, edited) => 
 });
 
 // Every conversation, with its project, and where it stands: working, asleep until
-// a background task ends, waiting for approvals (how many), finished (answers not seen yet), or done and read.
+// a background task ends, waiting for approvals (how many), something new to see (unread, or finished in view), or done and read.
 handle('conversations:list', [], () => {
   const all = store.listAll();
   for (const c of all) {
@@ -1201,7 +1202,7 @@ handle('conversations:delete', [isString], (id) => {
   send('sessions:changed');
 });
 
-// Conversations marked as read: no answer left to read, so they go to the archived ones.
+// Conversations marked as read: no answer left to read, so they go to the finished ones.
 handle('conversations:markRead', [isStringArray], (ids) => {
   for (const id of ids) {
     const s = sessions.get(id);
@@ -1525,7 +1526,7 @@ handle('scripts:processes', [], () => scripts.list());
 handle('scripts:log', [isNumber], (id) => scripts.log(id));
 handle('scripts:stop', [isNumber], (id) => scripts.stop(id));
 handle('scripts:dismiss', [isNumber], (id) => scripts.dismiss(id));
-// The browser panel: one page per conversation, made by the window, driven by the harnesses through MCP.
+// The browser panel: tabs of web pages per project, made by the window; each conversation's harness drives one through MCP.
 const browsers = new ElectronBrowsers({
   ensure: (key) => send('browser:ensure', key),
   used: (key, url) => send('browser:used', { key, url }),
@@ -1680,6 +1681,7 @@ function createWindow() {
     title: 'Poney',
     backgroundColor: '#14161a',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    trafficLightPosition: { x: 18, y: 18 }, // (centered on the top bar's buttons)
     show: false, // (shown at its first paint: the splash, until the conversations are drawn)
     webPreferences: {
       preload: path.join(here, 'preload.cjs'),
@@ -1736,7 +1738,7 @@ function createWindow() {
   return window;
 }
 
-/** The browser panel's pages: no permission given to the sites (camera, notifications…), new windows opened in place. */
+/** The browser panel's pages: no permission given to the sites (camera, notifications…), new windows opened in a tab. */
 function setupBrowserPartition() {
   const ses = electronSession.fromPartition(BROWSER_PARTITION);
   ses.setPermissionRequestHandler((_wc, permission, done) => done(permission === 'fullscreen' || permission === 'clipboard-sanitized-write'));
@@ -1751,8 +1753,12 @@ function setupBrowserPartition() {
       send('browser:find', wc.id);
     });
     wc.on('will-navigate', (e, url) => { if (!/^(https?|about|data|blob):/i.test(url)) e.preventDefault(); }); // (no file:// from a page)
-    wc.setWindowOpenHandler(({ url }) => {
-      if (/^https?:/i.test(url)) void wc.loadURL(url);
+    wc.setWindowOpenHandler(({ url, disposition }) => {
+      // (opened by a harness: in place, the page it drives being the one it sees)
+      if (/^https?:/i.test(url)) {
+        if (browsers.driven(wc.id)) void wc.loadURL(url);
+        else send('browser:open', { id: wc.id, url, behind: disposition === 'background-tab' });
+      }
       return { action: 'deny' };
     });
   });

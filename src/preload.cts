@@ -141,6 +141,7 @@ const api = {
   browserAttach: call('browser:attach'),
   browserExternal: call('browser:external'),
   onBrowserFind: onValue<number>('browser:find'),
+  onBrowserOpen: onValue<{ id: number; url: string; behind: boolean }>('browser:open'),
   onBrowserEnsure: onValue<string>('browser:ensure'),
   onBrowserUsed: onValue<{ key: string; url: string }>('browser:used'),
   onScriptsChanged: on('scripts:changed'),
