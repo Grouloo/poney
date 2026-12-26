@@ -5,7 +5,7 @@ import { parsePlan, taskParts } from '../agent/plan.ts';
 import { parseQuestions, cleanAnswers } from '../agent/ask.ts';
 import { joinMessage, splitMessage } from '../agent/message-parts.ts';
 import { markdown, esc, holdUnfinishedLink } from './markdown.ts';
-import { documentHtml } from './document.ts';
+import { blocksAt, documentHtml, proseHtml } from './document.ts';
 import { SwipeDetector } from './swipe.ts';
 import { EMOJIS, ICONS, ICON_COLORS, iconSvg } from './project-icons.ts';
 import { fileIconSvg, folderIconSvg, privateFolderIconSvg } from './file-icons.ts';
@@ -2424,22 +2424,27 @@ document.addEventListener('mousemove', (e) => {
 document.addEventListener('scroll', (e) => { if (!peek.contains(e.target as Node)) hidePeek(); }, true); // (its own scroll: it stays)
 window.addEventListener('blur', hidePeek);
 
-// ---------- ⌘F: search the conversation worked in, or the file in the viewer (the one clicked last) ----------
-let findZone: 'chat' | 'viewer' = 'chat';
+// ---------- ⌘F: search the conversation worked in, the file in the viewer or the page of the browser (the one clicked last) ----------
+let findZone: 'chat' | 'viewer' | 'browser' = 'chat';
 document.addEventListener('pointerdown', (e) => {
   const t = e.target as HTMLElement;
   if (t.closest('.find-bar')) return;
-  findZone = t.closest('#viewer') ? 'viewer' : t.closest('.chat') ? 'chat' : findZone;
+  findZone = t.closest('#viewer') ? 'viewer' : t.closest('#browserPanel') ? 'browser' : t.closest('.chat') ? 'chat' : findZone;
 }, true);
 const findBar = document.body.appendChild(div('find-bar hidden', '<input type="text" spellcheck="false" autocomplete="off" placeholder="Rechercher"><span class="find-count"></span><button type="button" class="ghost icon find-prev" title="Précédent (⇧↩)">↑</button><button type="button" class="ghost icon find-next" title="Suivant (↩)">↓</button><button type="button" class="ghost icon find-close" title="Fermer (Échap)">✕</button>'));
 const findInput = findBar.querySelector('input')!;
 let findRoot: HTMLElement | null = null; // (what is searched)
+let findPage: Webview | null = null; // (the browser's page, when it is what is searched: Chromium finds in it)
 let found: Range[] = [];
 let foundAt = 0;
 
 function openFind() {
-  findRoot = findZone === 'viewer' && !$('viewer').classList.contains('hidden') ? $('viewerBody') : focused.transcript;
-  const sel = window.getSelection()?.toString().trim();
+  closeFind(); // (what was searched before, if it is something else)
+  const page = findZone === 'browser' && browserShown() ? currentPage() : undefined;
+  findPage = page && ready.has(page) && !/^(about:blank)?$/.test(pageUrl(page)) && !failures.has(page) ? page : null;
+  findRoot = findPage ? browserBody : findZone === 'viewer' && !$('viewer').classList.contains('hidden') ? $('viewerBody') : focused.transcript;
+  const sel = (findPage ? quoteFromPage?.text : window.getSelection()?.toString())?.trim();
+  if (quoteFromPage) hideQuoteBtn();
   if (sel && !sel.includes('\n')) findInput.value = sel;
   findBar.classList.remove('hidden');
   placeFind();
@@ -2451,6 +2456,8 @@ function closeFind() {
   findBar.classList.add('hidden');
   CSS.highlights.delete('find');
   CSS.highlights.delete('find-current');
+  if (findPage?.isConnected) findPage.stopFindInPage('clearSelection');
+  findPage = null;
   findRoot = null;
   found = [];
 }
@@ -2464,6 +2471,7 @@ function placeFind() {
 /** The matches, again; step: to the next (1) or previous (-1) one, or false for a new text (the first one on screen). */
 function runFind(step: number | false) {
   if (!findRoot) return;
+  if (findPage) return findInPage(findPage, step);
   const root = findRoot;
   found = findRanges(root, findInput.value, '.gutter');
   if (step === false) {
@@ -2480,15 +2488,35 @@ function runFind(step: number | false) {
   } else CSS.highlights.delete('find-current');
   findBar.querySelector<HTMLElement>('.find-count')!.textContent = found.length ? `${foundAt + 1}/${found.length}` : findInput.value.trim() ? 'Aucun' : '';
 }
+const findCount = findBar.querySelector<HTMLElement>('.find-count')!;
+let pageSearch = 0; // (the last search asked of the page: the counts of an older one are not shown)
+function findInPage(page: Webview, step: number | false) {
+  const text = findInput.value;
+  if (text.trim()) return void (pageSearch = page.findInPage(text, { forward: step !== -1, findNext: step === false }));
+  pageSearch = 0;
+  page.stopFindInPage('clearSelection');
+  findCount.textContent = '';
+}
+function onFoundInPage(page: Webview, e: Event) {
+  const r = rec(rec(e).result);
+  if (page !== findPage || num(r.requestId) !== pageSearch || r.finalUpdate !== true) return;
+  findCount.textContent = num(r.matches) ? `${num(r.activeMatchOrdinal)}/${num(r.matches)}` : 'Aucun';
+}
+/** Closes the search; one made in the browser's page gives it the keyboard back. */
+function leaveFind() {
+  const page = findPage;
+  closeFind();
+  page?.focus();
+}
 findInput.addEventListener('input', () => runFind(false));
 findInput.addEventListener('keydown', (e) => {
   e.stopPropagation();
   if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); runFind(e.shiftKey ? -1 : 1); }
-  else if (e.key === 'Escape') { e.preventDefault(); closeFind(); }
+  else if (e.key === 'Escape') { e.preventDefault(); leaveFind(); }
 });
 findBar.querySelector<HTMLElement>('.find-prev')!.onclick = () => runFind(-1);
 findBar.querySelector<HTMLElement>('.find-next')!.onclick = () => runFind(1);
-findBar.querySelector<HTMLElement>('.find-close')!.onclick = closeFind;
+findBar.querySelector<HTMLElement>('.find-close')!.onclick = leaveFind;
 document.addEventListener('keydown', (e) => {
   if (e.key.toLowerCase() !== 'f' || e.shiftKey || e.altKey || !(MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) return;
   e.preventDefault();
@@ -3040,6 +3068,8 @@ interface Webview extends HTMLElement {
   reload(): void;
   stop(): void;
   loadURL(url: string): Promise<void>;
+  findInPage(text: string, options: { forward: boolean; findNext: boolean }): number;
+  stopFindInPage(action: 'clearSelection'): void;
   getWebContentsId(): number;
 }
 const browserPanel = $('browserPanel');
@@ -3092,6 +3122,9 @@ function pageOf(key: string): Webview {
     page.addEventListener(ev, () => { if (page === currentPage()) renderBrowserHead(); });
   }
   page.addEventListener('ipc-message', (e) => onPageMessage(page, e));
+  page.addEventListener('focus', () => { findZone = 'browser'; }); // (a click in the page is not seen here)
+  page.addEventListener('found-in-page', (e) => onFoundInPage(page, e));
+  page.addEventListener('did-navigate', () => { if (page === findPage) closeFind(); }); // (another page: its matches are gone)
   browserBody.appendChild(page);
   pages.set(key, page);
   for (const [k, old] of pages) { // (too many: the least used go, never the one shown)
@@ -3152,7 +3185,9 @@ function openBrowser({ url, key = sessionOf(focused) ?? '' }: { url?: string; ke
 function closeBrowser() {
   if (!browserShown()) return;
   if (quoteFromPage) hideQuoteBtn();
+  if (findPage) closeFind();
   browserPanel.classList.add('hidden');
+  currentPage()?.blur(); // (else the keys still go to the page, out of sight)
   clearTimeout(parkTimer);
   parkTimer = setTimeout(() => browserPanel.classList.add('parked'), 300); // (after it faded out)
   renderBrowserHead();
@@ -3209,6 +3244,14 @@ window.api.onBrowserUsed(({ key }) => {
   const inView = shownPanes().some((p) => sessionOf(p) === key);
   const panelOpen = browserShown() || ['viewer', 'agentPanel', 'diffPanel', 'livePanel'].some((id) => !$(id).classList.contains('hidden'));
   if (inView && !panelOpen) openBrowser({ key });
+});
+
+// ⌘F typed in a page: the window does not see its keys, the app passes it on.
+window.api.onBrowserFind((id) => {
+  const page = currentPage();
+  if (!browserShown() || !page || !ready.has(page) || page.getWebContentsId() !== id) return;
+  findZone = 'browser';
+  openFind();
 });
 
 // A selection in a page: the "Citer" button under it; the passage goes to its conversation's input, its page first.
@@ -6510,7 +6553,7 @@ function viewing(): Viewing | null {
 
 // ---------- the viewer's tabs: a middle click opens a file beside the one shown ----------
 /** The files open in the viewer (a bar shows from two), each read through its pane. */
-// (previewed: its link's lines are marked, but the formatted view was asked for all the same)
+// (previewed: with a link's lines marked, the formatted view, until "Code" is asked for)
 let viewerTabs: { path: string; pane: Pane | null; scroll: number; dir: string | null; state?: string; lines?: Lines; previewed?: boolean }[] = [];
 
 function renderTabs() {
@@ -6576,7 +6619,7 @@ function closeViewer() {
 }
 
 /** Opens a file in the viewer: in place of the one shown, or in a tab of its own beside it. */
-async function openFile(rel: string, { keepScroll = false, over, tab = false, edit = false, lines: marked, link = false }: { keepScroll?: boolean; over?: Pane; tab?: boolean; edit?: boolean; lines?: Lines; link?: boolean } = {}) {
+async function openFile(rel: string, { keepScroll = false, over, tab = false, edit = false, lines: marked, link = false, preview = true }: { keepScroll?: boolean; over?: Pane; tab?: boolean; edit?: boolean; lines?: Lines; link?: boolean; preview?: boolean } = {}) {
   if (inTextMode() && !keepScroll) return void tmOpen(rel); // (the text mode works on the files: opened there)
   if (!leaveEditor(rel)) return;
   const body = $('viewerBody');
@@ -6602,12 +6645,12 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
   if (f.path !== openPath) viewerSelection = null;
   openPath = f.path;
   const dir = inPane(viewerPane ?? focused, activeDir);
-  const entry = { path: f.path, pane: viewerPane, scroll, dir, state: dir === listedDir ? treeStates[f.path] : undefined, lines: marks };
+  const entry = { path: f.path, pane: viewerPane, scroll, dir, state: dir === listedDir ? treeStates[f.path] : undefined, lines: marks, previewed: preview };
   const at = viewerTabs.findIndex((t) => t.path === f.path);
   const from = viewerTabs.findIndex((t) => t.path === shown);
   if (at >= 0) {
     viewerTabs[at].pane = viewerPane;
-    if (marked || link) { viewerTabs[at].lines = marked; viewerTabs[at].previewed = false; } // (a link followed again: its lines, or none)
+    if (marked || link) { viewerTabs[at].lines = marked; viewerTabs[at].previewed = preview; } // (a link followed again: its lines, or none)
   }
   else if (from < 0) viewerTabs = [entry];
   else if (tab) viewerTabs.splice(from + 1, 0, entry);
@@ -6633,11 +6676,12 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
   const proseFile = f.kind === 'text' && /\.txt$/i.test(f.path);
   $<HTMLButtonElement>('viewerMode').classList.toggle('hidden', !markdownFile && !proseFile);
   const previewed = viewerTabs.find((t) => t.path === f.path)?.previewed;
-  if ((markdownFile || proseFile) && f.kind === 'text' && mdView === 'preview' && (!marks || previewed)) { // (lines asked: the code, numbered, until Aperçu)
+  if ((markdownFile || proseFile) && f.kind === 'text' && (marks ? previewed : mdView === 'preview')) { // (a link's lines: formatted, whatever the setting is)
     $<HTMLButtonElement>('viewerMode').textContent = 'Code';
     $('viewerInfo').textContent = `${f.content.split('\n').length} lignes · ${formatSize(f.size)}${f.truncated ? ' · tronqué' : ''}`;
     if (markdownFile) showDocument(body, f);
     else showProse(body, f.content);
+    if (marks && marks.from <= f.content.split('\n').length && markBlocks(body, marks, { bringIn: Boolean(marked) && !keepScroll }) && marked && !keepScroll) return; // (brought into view; else the tab's own scroll)
   } else if (f.kind === 'text') {
     if (markdownFile || proseFile) $<HTMLButtonElement>('viewerMode').textContent = 'Aperçu';
     const lines = f.content.split('\n');
@@ -6681,6 +6725,38 @@ function markLines(body: HTMLElement, { from, to }: Lines) {
   mark.style.top = `${top}px`;
   mark.style.height = `${(to - from + 1) * height}px`;
   body.scrollTop = Math.max(0, top - body.clientHeight / 3);
+}
+
+/** The same in the formatted view: the blocks these lines are in. False when there are none. */
+function markBlocks(body: HTMLElement, lines: Lines, { bringIn = true } = {}): boolean {
+  const all = [...body.querySelectorAll<HTMLElement>('[data-lines]')].map((el) => {
+    const [from, to] = (el.dataset.lines ?? '').split('-').map(Number);
+    return { el, from, to };
+  });
+  const [first, ...rest] = blocksAt(all, lines);
+  if (!first) return false;
+  for (const { el } of [first, ...rest]) if (!el.parentElement?.closest('.block-mark')) el.classList.add('block-mark');
+  for (let d = first.el.closest('details'); d; d = d.parentElement?.closest('details') ?? null) d.open = true;
+  // (in a long block, to the line's place in it)
+  if (!bringIn) return true;
+  const into = Math.min(1, Math.max(0, lines.from - first.from) / (first.to - first.from + 1));
+  const bring = () => {
+    const box = first.el.getBoundingClientRect();
+    const top = box.top - body.getBoundingClientRect().top + body.scrollTop + box.height * into;
+    body.scrollTop = Math.max(0, top - body.clientHeight / 3);
+  };
+  bring();
+  // (the panel widens as it opens, and its text wraps again: kept in view meanwhile, unless the user scrolls)
+  const resized = new ResizeObserver(bring);
+  resized.observe(body.firstElementChild!);
+  const stop = () => {
+    resized.disconnect();
+    clearTimeout(timer);
+    for (const ev of ['wheel', 'pointerdown', 'keydown']) body.removeEventListener(ev, stop);
+  };
+  const timer = setTimeout(stop, 800);
+  for (const ev of ['wheel', 'pointerdown', 'keydown']) body.addEventListener(ev, stop, { passive: true });
+  return true;
 }
 
 // ---------- editing a text file in the viewer ----------
@@ -6751,13 +6827,12 @@ $<HTMLButtonElement>('viewerCancel').onclick = () => {
 let mdView = 'preview';
 try { mdView = localStorage.getItem('mdView') || 'preview'; } catch {}
 $<HTMLButtonElement>('viewerMode').onclick = () => {
-  // (from what is shown, not the setting: a link's lines show the code whatever the setting is)
+  // (from what is shown, not the setting: a link's lines show formatted whatever the setting is)
   const toPreview = $<HTMLButtonElement>('viewerMode').textContent === 'Aperçu';
   mdView = toPreview ? 'preview' : 'code';
   const tab = viewerTabs.find((t) => t.path === openPath);
-  if (tab) tab.previewed = toPreview;
   try { localStorage.setItem('mdView', mdView); } catch {}
-  if (openPath) openFile(openPath);
+  if (openPath) void openFile(openPath, { lines: tab?.lines, preview: toPreview }); // (its link's lines stay in view)
 };
 
 /** A path relative to the folder of `from` (both relative to the project), or null if outside or not a file. */
@@ -6774,9 +6849,7 @@ function resolveLink(from: string, href: string) {
 function showProse(body: HTMLElement, text: string) {
   const doc = document.createElement('article');
   doc.className = 'md-doc prose-doc';
-  const linked = (s: string) => esc(s).replace(/\bhttps?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/g, (url) => `<a href="${url}">${url}</a>`);
-  doc.innerHTML = text.replace(/\r\n?/g, '\n').split(/\n[ \t]*\n+/).filter((p) => p.trim())
-    .map((p) => `<p>${p.replace(/^\n+|\n+$/g, '').split('\n').map(linked).join('<br>')}</p>`).join('');
+  doc.innerHTML = proseHtml(text);
   doc.addEventListener('click', (e) => {
     const a = (e.target as HTMLElement).closest<HTMLAnchorElement>('a[href]');
     if (!a) return;
@@ -6790,7 +6863,7 @@ function showDocument(body: HTMLElement, f: ViewedFile & { kind: 'text' }) {
   body.innerHTML = '';
   const doc = document.createElement('article');
   doc.className = 'md-doc';
-  doc.innerHTML = DOMPurify.sanitize(documentHtml(f.content));
+  doc.innerHTML = DOMPurify.sanitize(documentHtml(f.content, { lines: true }));
   body.appendChild(doc);
   doc.querySelectorAll<HTMLElement>('pre code').forEach((el) => {
     const lang = (el.className.match(/language-([\w+-]+)/) || [])[1];

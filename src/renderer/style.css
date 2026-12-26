@@ -1606,6 +1606,8 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent); 
 /* The lines a link points at: marked while the file is shown. */
 .code-view { position: relative; }
 .line-mark { position: absolute; left: 0; right: 0; pointer-events: none; background: color-mix(in srgb, var(--accent) 22%, transparent); border-left: 2px solid var(--accent); }
+/* (the same in the formatted view: the blocks of these lines) */
+.md-doc .block-mark { --mark: color-mix(in srgb, var(--accent) 22%, transparent); background: var(--mark); box-shadow: 0 0 0 4px var(--mark); border-radius: 2px; }
 
 /* A link to lines of a file, hovered: the passage, in a floating bubble. */
 .line-peek {

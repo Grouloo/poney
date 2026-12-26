@@ -45,8 +45,37 @@ function frontMatterHtml(yaml: string): string {
   return `<table class="front-matter"><tbody>${rows}</tbody></table>\n`;
 }
 
-export function documentHtml(src: string): string {
+/** lines: each block says the lines of the source it comes from (data-lines="12-14"), to find those a link points at. */
+export function documentHtml(src: string, { lines = false } = {}): string {
+  src = src.replace(/\r\n?/g, '\n');
   const front = src.match(FRONT_MATTER);
-  if (!front) return renderMarkdown(src, { forAnswer: false });
-  return frontMatterHtml(front[1]) + renderMarkdown(src.slice(front[0].length), { forAnswer: false });
+  if (!front) return renderMarkdown(src, { forAnswer: false, firstLine: lines ? 1 : undefined });
+  const height = front[0].trimEnd().split('\n').length;
+  const head = frontMatterHtml(front[1]);
+  return (lines ? head.replace(/^<\w+/, `$& data-lines="1-${height}"`) : head)
+    + renderMarkdown(src.slice(front[0].length), { forAnswer: false, firstLine: lines ? height + 1 : undefined });
+}
+
+/** A text file as a page: its paragraphs wrapped, its web addresses as links, each with its lines (as documentHtml). */
+export function proseHtml(text: string): string {
+  const linked = (s: string) => esc(s).replace(/\bhttps?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/g, (url) => `<a href="${url}">${url}</a>`);
+  const out: string[] = [];
+  let par: string[] = [];
+  const end = (next: number) => { // (next: the line after the paragraph)
+    if (par.length) out.push(`<p data-lines="${next - par.length}-${next - 1}">${par.map(linked).join('<br>')}</p>`);
+    par = [];
+  };
+  const rows = text.replace(/\r\n?/g, '\n').split('\n');
+  rows.forEach((row, i) => { if (row.trim()) par.push(row); else end(i + 1); });
+  end(rows.length + 1);
+  return out.join('');
+}
+
+/**
+ * Among blocks and their lines (in the order of the page), those that lines from–to touch; on a blank line
+ * between two blocks, the one before it.
+ */
+export function blocksAt<T extends { from: number; to: number }>(blocks: T[], { from, to }: { from: number; to: number }): T[] {
+  const touched = blocks.filter((b) => b.from <= to && b.to >= from);
+  return touched.length ? touched : blocks.filter((b) => b.to < from).slice(-1);
 }

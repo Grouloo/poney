@@ -84,3 +84,39 @@ test('document: front matter that is not a plain map is shown as it is; a rule l
   assert.match(plain, /<hr>/);
   assert.doesNotMatch(plain, /front-matter/);
 });
+
+const DOC = [
+  '---', 'a: 1', '---', // 1-3
+  '# T', '', 'para', 'suite', '', // 4, 6-7
+  '$$', 'x', 'y', '$$', '', '[x]: http://a', '', // 9-12
+  '- un', '  encore', '  - dedans', '  - aussi', '- deux', '', // 16-17, 18, 19, 20
+  '| a |', '|---|', '| 1 |', '| 2 |', '', // 22, 24, 25
+  '```js', 'let a', '```', '', '> cite', '', 'fin \\(a', '+ b\\) [x]', '', 'dernier', // 27-29, 31, 33-34, 36
+].join('\n');
+
+test('document: each block says the lines of the source it comes from, and is otherwise the same', async () => {
+  const { documentHtml } = await import('../src/renderer/document.ts');
+  const html = documentHtml(DOC, { lines: true });
+  assert.deepEqual([...html.matchAll(/data-lines="([^"]*)"/g)].map((m) => m[1]),
+    ['1-3', '4-4', '6-7', '9-12', '16-17', '18-18', '19-19', '20-20', '22-22', '24-24', '25-25', '27-29', '31-31', '33-34', '36-36']);
+  assert.match(html, /<li data-lines="18-18">dedans/);
+  assert.match(html, /<tr data-lines="25-25">\n<td>2/);
+  assert.match(html, /<p data-lines="36-36">dernier/);
+  assert.equal(html.replace(/ data-lines="[^"]*"/g, ''), documentHtml(DOC));
+  assert.deepEqual([...documentHtml(DOC.replace(/\n/g, '\r\n'), { lines: true }).matchAll(/data-lines="([^"]*)"/g)].at(-1)?.[1], '36-36');
+});
+
+test('text page: its paragraphs with their lines, addresses as links', async () => {
+  const { proseHtml } = await import('../src/renderer/document.ts');
+  assert.equal(proseHtml('\nun\ndeux\n\n \ntrois <b> https://a.fr/x.\n'),
+    '<p data-lines="2-3">un<br>deux</p><p data-lines="6-6">trois &lt;b&gt; <a href="https://a.fr/x">https://a.fr/x</a>.</p>');
+});
+
+test('the blocks lines are in: all those they touch, or the one before a blank line', async () => {
+  const { blocksAt } = await import('../src/renderer/document.ts');
+  const blocks = [{ from: 1, to: 1 }, { from: 3, to: 5 }, { from: 7, to: 7 }];
+  assert.deepEqual(blocksAt(blocks, { from: 4, to: 4 }), [blocks[1]]);
+  assert.deepEqual(blocksAt(blocks, { from: 5, to: 9 }), [blocks[1], blocks[2]]);
+  assert.deepEqual(blocksAt(blocks, { from: 6, to: 6 }), [blocks[1]]);
+  assert.deepEqual(blocksAt([], { from: 6, to: 6 }), []);
+});

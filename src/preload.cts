@@ -140,6 +140,7 @@ const api = {
   openScriptUrl: call('scripts:openUrl'),
   browserAttach: call('browser:attach'),
   browserExternal: call('browser:external'),
+  onBrowserFind: onValue<number>('browser:find'),
   onBrowserEnsure: onValue<string>('browser:ensure'),
   onBrowserUsed: onValue<{ key: string; url: string }>('browser:used'),
   onScriptsChanged: on('scripts:changed'),

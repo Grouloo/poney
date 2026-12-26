@@ -99,7 +99,8 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
 - **Quote a passage**: select text, "❝ Citer" adds it to the input as a quote (formulas as their LaTeX source).
 - **Links in answers**: a web link opens in the browser; a link to a file (relative, absolute or `file://`) opens it
   in the side panel, in a tab of its own. Lines after it (`a.ts:12`, `a.ts:12-20`, `#L12-L20`) are brought into
-  view and stay highlighted in its tab; hovering such a link shows the passage in a floating bubble (40 lines at most), which stays while hovered,
+  view and stay highlighted in its tab; a Markdown or text file opens formatted, with the paragraph, list item or
+  table row of these lines highlighted ("Code" shows the lines themselves). Hovering such a link shows the passage in a floating bubble (40 lines at most), which stays while hovered,
   scrolls, and opens the file there on a click. A file outside the project is shown read-only, marked "hors du projet". While an answer is
   written, a link is shown only once whole: the text does not jump when it becomes one.
 - **Copy or save an answer**: under the last answer of each turn, one button copies its Markdown, another saves it
@@ -150,7 +151,7 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
 - **Browser panel** (the globe at the top right, or ⇧⌘B): a web browser in the side panel, one page per
   conversation, which follows it like its other panels. Address bar (a search when it is not an address), back,
   forward, reload, and a button for the system's browser. Select a passage of a page: "❝ Citer" puts it in the input
-  as a quote, under a link to the page. Cookies and logins are kept (partition `persist:browser`); sites get no
+  as a quote, under a link to the page. ⌘F searches the page (↩ next, ⇧↩ previous, Esc closes). Cookies and logins are kept (partition `persist:browser`); sites get no
   permission (camera, notifications…), new windows open in place.
 - **The harnesses test in it**: Claude gets ten tools (`mcp__poney__browser_navigate`, `_snapshot`, `_click`,
   `_type`, `_press`, `_scroll`, `_screenshot`, `_evaluate`, `_console`, `_wait`) from a small MCP server on

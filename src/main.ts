@@ -1743,6 +1743,13 @@ function setupBrowserPartition() {
   ses.setPermissionCheckHandler((_wc, permission) => permission === 'fullscreen' || permission === 'clipboard-sanitized-write');
   app.on('web-contents-created', (_, wc) => {
     if (wc.getType() !== 'webview') return;
+    // ⌘F in a page: Poney's search bar (the keys typed in a page never reach the window).
+    wc.on('before-input-event', (e, input) => {
+      const mod = process.platform === 'darwin' ? input.meta && !input.control : input.control && !input.meta;
+      if (input.type !== 'keyDown' || !mod || input.shift || input.alt || input.key.toLowerCase() !== 'f') return;
+      e.preventDefault();
+      send('browser:find', wc.id);
+    });
     wc.on('will-navigate', (e, url) => { if (!/^(https?|about|data|blob):/i.test(url)) e.preventDefault(); }); // (no file:// from a page)
     wc.setWindowOpenHandler(({ url }) => {
       if (/^https?:/i.test(url)) void wc.loadURL(url);
