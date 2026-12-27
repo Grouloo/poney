@@ -136,12 +136,12 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
   double click goes back to the default); the width is kept for every panel. In a split view the panel covers a pane.
   The button at the top right (⇧⌘B), blue while it is open, closes it and opens it again on what it showed; the one at
   the top left (⇧⌘S) does the same for the sidebar.
-- **Tabs, per project**: the side panel's bar holds the project's files, its Git diffs and its web pages. A click on a
-  file (or a diff) replaces the last one shown, a middle click (or a link) opens it in a tab of its own, "＋" opens a
-  web page. The panel stays as it is from one conversation of the project to another, and each project finds its own
-  again. Two conversations side by side of two projects: the tabs of both, each project's behind its icon. Closing the
-  panel keeps its tabs. A sub-agent stays with its conversation. A diff follows its file when it is staged; once
-  committed, its tab goes.
+- **Tabs, per project**: the side panel's bar holds the project's files, its Git diffs, its web pages, and the
+  sub-agents of the conversation shown. A click on a file (or a diff, or a sub-agent) replaces the last one shown, a
+  middle click (or a link) opens it in a tab of its own, "＋" opens a web page. The panel stays as it is from one
+  conversation of the project to another, and each project finds its own again. Two conversations side by side of two
+  projects: the tabs of both, each project's behind its icon. Closing the panel keeps its tabs. A sub-agent's tab
+  comes and goes with its conversation. A diff follows its file when it is staged; once committed, its tab goes.
 - **Address bar** (the browser's, or a click on the path of the file shown): it suggests the open tabs, the pages
   visited, the project's files and a Google search, and completes the addresses known. ↑ ↓ ↩ choose, ⌘↩ opens in a new
   tab (`src/renderer/suggest.ts`).

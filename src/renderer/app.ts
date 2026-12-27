@@ -1425,6 +1425,10 @@ function startPlanBlock(card: HTMLElement) {
     if ((e.target as HTMLElement).closest<HTMLElement>('.resume-btn')) resumeFromAction(Number(li.dataset.agent));
     else openAgentPanel(Number(li.dataset.agent));
   };
+  onWheelClick(el.querySelector<HTMLElement>('.plan-list')!, (e) => {
+    const li = (e.target as HTMLElement).closest<HTMLElement>('li[data-agent]');
+    if (li) openAgentPanel(Number(li.dataset.agent), { beside: true });
+  });
   add(el);
   planBlock = { el, tasks: [], agents: new Map() };
 }
@@ -1454,12 +1458,23 @@ function markWaiting() {
   for (const [id, view] of agentViews) cards.get(id)?.classList.toggle('waiting', Boolean(view.querySelector('.approval')));
 }
 
-// ---------- a sub-agent's work, in the side panel ----------
+// ---------- a sub-agent's work, in a tab of the side panel ----------
+// A click on its card replaces the conversation's last one, a middle click opens it in a tab of its own. The tab is its
+// conversation's: it is in the bar while that one is shown.
+function onWheelClick(el: HTMLElement, run: (e: MouseEvent) => void) {
+  el.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
+  el.addEventListener('auxclick', (e) => { if (e.button === 1) run(e); });
+}
+let agentTabs: AgentTab[] = [];
+const lastAgent = new Map<string | null, AgentTab>(); // conversation -> its sub-agent shown last
 let agentViews = new Map<number, HTMLElement>(); // sub-agent action id -> its view (task, log, report)
 let panelAgent: number | null = null;
 let panelPane: Pane | null = null; // (the pane of the sub-agent shown: action ids are each conversation's own)
 /** The sub-agent shown in the side panel, if it is one of the pane worked in. */
 const shownAgent = () => (panelPane === pane ? panelAgent : null);
+const shownAgentTab = () => (panelPane ? agentTabs.find((t) => t.id === panelAgent && t.key === sessionOf(panelPane!)) : undefined);
+/** The pane of a sub-agent's conversation, when it is shown there. */
+const paneOfAgent = (t: AgentTab) => shownPanes().find((p) => sessionOf(p) === t.key && inPane(p, () => agentViews.has(t.id)));
 
 function renderAgentPanelHead() {
   const card = cards.get(shownAgent() ?? -1);
@@ -1472,21 +1487,43 @@ function renderAgentPanelHead() {
   renderGauge(agentContext.get(shownAgent() ?? -1), $('agentPanelGauge'), { sub: true });
 }
 
-function openAgentPanel(id: number) {
+function openAgentPanel(id: number, { beside = false } = {}) {
   const view = agentViews.get(id);
-  if (!view) return;
+  if (!view || !leaveEditor(null)) return; // (a file being edited stays: the user said so)
+  const key = sessionOf(pane);
+  const before = shownTab();
+  let tab = agentTabs.find((t) => t.id === id && t.key === key);
+  if (!tab) {
+    const last = lastAgent.get(key);
+    const title = cards.get(id)?.querySelector<HTMLElement>('.summary')?.textContent || 'Sous-agent';
+    tab = { kind: 'agent', n: !beside && last ? last.n : before?.dir === activeDir() ? placeAfter(before.n) : placeAfter(), dir: activeDir(), key, id, title };
+    if (!beside && last) agentTabs = agentTabs.filter((t) => t !== last);
+    agentTabs.push(tab);
+  }
+  if (before) swapPanel();
+  keepAgentScroll();
+  lastAgent.set(key, tab);
   closeViewer(); // (one side panel at a time)
   if (liveBubble) closeLivePanel();
+  closeBrowser({ now: true });
   panelAgent = id;
   panelPane = pane;
   const body = $('agentPanelBody');
   body.replaceChildren(view);
   $('agentPanel').classList.remove('hidden');
   renderAgentPanelHead();
-  body.scrollTop = body.scrollHeight; // at the end: what it is doing now
+  body.scrollTop = tab.scroll ?? body.scrollHeight; // (at the end: what it is doing now)
+  renderTabs();
+}
+/** Where the sub-agent shown is scrolled to, for its tab; none at the end, which it goes on following. */
+function keepAgentScroll() {
+  const tab = shownAgentTab();
+  const body = $('agentPanelBody');
+  if (tab && body.firstChild) tab.scroll = body.scrollHeight - body.scrollTop - body.clientHeight < 80 ? undefined : body.scrollTop;
 }
 
 function closeAgentPanel() {
+  keepAgentScroll();
   panelAgent = null;
   panelPane = null;
   $('agentPanel').classList.add('hidden');
@@ -1851,6 +1888,7 @@ function replayTranscript(events: AgentEvent[]) {
   // The side panel showed a sub-agent: shown again from the redrawn conversation, or closed.
   if (agentShown && agentViews.has(agentShown)) openAgentPanel(agentShown);
   else if (panelPane === pane) closeAgentPanel();
+  renderTabs(); // (its sub-agents')
 }
 
 // ---------- the text of the input, kept as the conversation's draft ----------
@@ -3530,6 +3568,7 @@ function onEvent(ev: SessionEvent) {
         view.querySelector<HTMLElement>('.sub-task pre')!.textContent = ev.args?.task || '';
         agentViews.set(ev.id, view);
         card.onclick = () => openAgentPanel(ev.id);
+        onWheelClick(card, () => openAgentPanel(ev.id, { beside: true }));
         card.dataset.tool = 'agent';
         addResumeButton(card, ev);
         cards.set(ev.id, card);
@@ -3853,7 +3892,7 @@ function onApproval(req: SessionApproval) {
   if (!card) return;
   if (req.questions) return showQuestionnaire(card, req.id, req.questions);
   // A sub-agent's command: its view is shown, or the question would go unseen.
-  for (const [id, view] of agentViews) if (view.contains(card) && shownAgent() !== id) openAgentPanel(id);
+  for (const [id, view] of agentViews) if (view.contains(card) && shownAgent() !== id) openAgentPanel(id, { beside: true });
   card.classList.add('open');
   setTimeout(markWaiting);
   const bar = div('approval');
@@ -5269,7 +5308,8 @@ function leavePanel(to: string | undefined): boolean {
     if (agent !== null) keptAgents.set(key, agent);
     else keptAgents.delete(key);
   }
-  const tab = shownTab();
+  // (a sub-agent does not follow to another conversation: the project's own tab shown before it does)
+  const tab = agent === null ? shownTab() : recentTabs.find((t) => t.kind !== 'agent' && t.dir === activeDir() && visibleTabs().includes(t));
   if (tab) projectPanels.set(activeDir(), tab);
   else projectPanels.delete(activeDir());
   closeAgentPanel();
@@ -5293,6 +5333,8 @@ function fitPanel() {
   const file = shownFile();
   if (file && !visibleTabs().includes(file)) closeViewer();
   if (shownDiff && !visibleTabs().includes(shownDiff)) closeDiffPanel();
+  const agent = shownAgentTab();
+  if (agent && !visibleTabs().includes(agent)) closeAgentPanel();
   renderTabs();
 }
 
@@ -5688,22 +5730,19 @@ const watchPanels = new MutationObserver(() => {
   panelTarget = null;
 });
 // The top bar's button is the only way to close or open the panel itself: it comes back on what it showed.
-const lastTab = new Map<string, Tab>(); // project folder -> the tab shown last, of any kind
-let closedAgent: { key: string | null; id: number } | null = null; // (the sub-agent it was closed on)
+let recentTabs: Tab[] = []; // (the tabs shown, of any kind, the last one first)
 function togglePanel() {
   if (inTextMode()) return; // (no panel there)
   if (SIDE_PANELS.some((el) => !el.classList.contains('hidden'))) {
-    const agent = panelAgent;
     closeViewer();
     if (shownFile()) return; // (a file being edited stays: the user said so)
-    closedAgent = agent === null ? null : { key: sessionOf(panelPane ?? focused), id: agent };
     closeAgentPanel();
     if (liveBubble) closeLivePanel();
     return closeBrowser();
   }
-  if (closedAgent && closedAgent.key === sessionOf(focused) && agentViews.has(closedAgent.id)) return openAgentPanel(closedAgent.id);
   const tabs = visibleTabs();
-  const last = [panelDir(), ...tabs.map((t) => t.dir)].map((dir) => lastTab.get(dir)).find((t) => t && tabs.includes(t)) ?? tabs[0];
+  const recent = recentTabs.filter((t) => tabs.includes(t));
+  const last = recent.find((t) => t.dir === panelDir()) ?? recent[0] ?? tabs.find((t) => t.dir === panelDir()) ?? tabs[0];
   if (last) void showTab(last);
   else openBrowser(); // (nothing yet: a blank page, whose address bar opens files too)
 }
@@ -6772,14 +6811,16 @@ function viewing(): Viewing | null {
 interface FileTab { kind: 'file'; n: number; path: string; dir: string; owner: string | null; scroll: number; state?: string; lines?: Lines; previewed?: boolean; pdf?: { page: Webview; src: string; mtime: number } }
 /** The diff of a file, of its staged changes or of the others. */
 interface DiffTab { kind: 'diff'; n: number; path: string; oldPath?: string; staged: boolean; dir: string; scroll: number }
-type Tab = FileTab | DiffTab | PageTab;
+/** A sub-agent's work. `key`: its conversation; `scroll`: none at its end. */
+interface AgentTab { kind: 'agent'; n: number; key: string | null; id: number; title: string; dir: string; scroll?: number }
+type Tab = FileTab | DiffTab | PageTab | AgentTab;
 let viewerTabs: FileTab[] = [];
 let openDir = ''; // (the project folder of the file shown, openPath)
 const lastFile = new Map<string, FileTab>(); // project folder -> its file shown last
 
 /** A tab's place in the bar: at its end, or just after another. */
 function placeAfter(n?: number) {
-  const all = [...viewerTabs, ...diffTabs, ...pageTabs].map((t) => t.n);
+  const all = [...viewerTabs, ...diffTabs, ...agentTabs, ...pageTabs].map((t) => t.n);
   if (n === undefined) return Math.max(0, ...all) + 1;
   const next = Math.min(...all.filter((x) => x > n));
   return Number.isFinite(next) ? (n + next) / 2 : n + 1;
@@ -6791,7 +6832,7 @@ const fileDir = (p: Pane) => (observed ? viewDir() : inPane(p, activeDir));
 /** The tab of the file in view, if the viewer is open. */
 const shownFile = () => ($('viewer').classList.contains('hidden') ? undefined : viewerTabs.find((t) => t.path === openPath && t.dir === openDir));
 /** The tab the panel shows, of any kind. */
-const shownTab = (): Tab | null => (browserShown() ? shownPage : shownDiff ?? shownFile() ?? null);
+const shownTab = (): Tab | null => (browserShown() ? shownPage : shownAgentTab() ?? shownDiff ?? shownFile() ?? null);
 /** The tabs of the projects in view, each project's together. */
 function visibleTabs(): Tab[] {
   const own = [...new Set(shownPanes().map((p) => inPane(p, activeDir)))];
@@ -6799,24 +6840,25 @@ function visibleTabs(): Tab[] {
   // (another project looked at: the files are read there, the conversation's wait)
   const files = viewerTabs.filter((t) => (!observed || t.dir === viewDir()) && (!t.owner || shownPanes().some((p) => sessionOf(p) === t.owner)));
   const diffs = diffTabs.filter((t) => !observed || t.dir === viewDir());
-  return dirs.flatMap((dir) => [...files, ...diffs, ...pageTabs].filter((t) => t.dir === dir).sort((a, b) => a.n - b.n));
+  return dirs.flatMap((dir) => [...files, ...diffs, ...agentTabs.filter(paneOfAgent), ...pageTabs].filter((t) => t.dir === dir).sort((a, b) => a.n - b.n));
 }
 const pageName = (t: PageTab) => (isBlank(t) ? 'Nouvel onglet' : t.title || bareUrl(t.url));
 const DIFF_ICON = '<svg class="file-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7M4.5 6h7M4.5 13h7"/></svg>'; // (+ over −)
+const AGENT_ICON = stepIconSvg('agent').replace('<svg', '<svg class="file-icon"');
 const PAGE_ICON = '<svg class="file-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><ellipse cx="8" cy="8" rx="2.6" ry="6"/><path d="M2.3 6h11.4M2.3 10h11.4"/></svg>';
 
 function renderTabs() {
-  const bars = [$('viewerTabs'), $('diffTabs'), $('browserTabs')];
+  const bars = [$('viewerTabs'), $('diffTabs'), $('agentTabs'), $('browserTabs')];
   if (bars.some((b) => b.querySelector('.rename-file'))) return; // (a name being typed: drawn again after)
   dropPdfs();
   const shown = shownTab();
-  if (shown) lastTab.set(shown.dir, shown);
+  if (shown && shown !== recentTabs[0]) recentTabs = [shown, ...recentTabs.filter((t) => t !== shown)];
   const tabs = visibleTabs();
   const several = new Set(tabs.map((t) => t.dir)).size > 1;
   const file = shownFile();
   for (const bar of bars) {
     const scroll = bar.scrollLeft;
-    const current = bar.id === 'viewerTabs' ? file : bar.id === 'diffTabs' ? shownDiff : shownPage;
+    const current = bar.id === 'viewerTabs' ? file : bar.id === 'diffTabs' ? shownDiff : bar.id === 'agentTabs' ? shownAgentTab() : shownPage;
     bar.replaceChildren();
     for (const [i, t] of tabs.entries()) {
       if (several && tabs[i - 1]?.dir !== t.dir) {
@@ -6845,14 +6887,14 @@ function renderTabs() {
 const tabInView = new ResizeObserver((bars) => {
   for (const { target } of bars) target.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 });
-for (const id of ['viewerTabs', 'diffTabs', 'browserTabs']) tabInView.observe($(id));
+for (const id of ['viewerTabs', 'diffTabs', 'agentTabs', 'browserTabs']) tabInView.observe($(id));
 
 function tabItem(t: Tab, active: boolean) {
   const tab = document.createElement('div');
-  const name = t.kind === 'page' ? pageName(t) : t.path.split('/').pop() ?? t.path;
+  const name = t.kind === 'page' ? pageName(t) : t.kind === 'agent' ? t.title : t.path.split('/').pop() ?? t.path;
   tab.className = `viewer-tab ${t.kind}${active ? ' active' : ''}${t.kind === 'file' && t.state ? ` gs-${t.state}` : ''}`; // (a file's Git state, as in the tree)
-  tab.title = t.kind === 'file' ? t.path : t.kind === 'diff' ? `${t.path}\n${t.staged ? 'Modifications indexées' : 'Modifications'}` : isBlank(t) ? name : `${name}\n${t.url}`;
-  tab.innerHTML = `${t.kind === 'file' ? fileIconSvg(name) : t.kind === 'diff' ? DIFF_ICON : PAGE_ICON}<span class="name">${esc(name)}</span><button class="ghost icon" type="button" title="Fermer">✕</button>`;
+  tab.title = t.kind === 'file' ? t.path : t.kind === 'agent' ? `Sous-agent : ${name}` : t.kind === 'diff' ? `${t.path}\n${t.staged ? 'Modifications indexées' : 'Modifications'}` : isBlank(t) ? name : `${name}\n${t.url}`;
+  tab.innerHTML = `${t.kind === 'file' ? fileIconSvg(name) : t.kind === 'diff' ? DIFF_ICON : t.kind === 'agent' ? AGENT_ICON : PAGE_ICON}<span class="name">${esc(name)}</span><button class="ghost icon" type="button" title="Fermer">✕</button>`;
   tab.onclick = () => { if (!active) void showTab(t); };
   tab.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
   tab.addEventListener('auxclick', (e) => { if (e.button === 1) closeTab(t); });
@@ -6873,7 +6915,7 @@ function tabItem(t: Tab, active: boolean) {
       '-',
       { glyph: 'reveal', label: `Afficher dans ${FILE_MANAGER}`, run: () => inFilePane(paneOfDir(t.dir), () => window.api.revealFile(t.path)) },
       { glyph: 'openWith', label: 'Ouvrir avec…', run: () => openWithMenu(t.path, paneOfDir(t.dir), e.clientX, e.clientY) },
-    ] : t.kind === 'diff' ? closing : [
+    ] : t.kind !== 'page' ? closing : [
       ...closing,
       '-',
       { glyph: 'copy', label: 'Copier l’adresse', disabled: isBlank(t), run: () => navigator.clipboard.writeText(t.url) },
@@ -6883,7 +6925,11 @@ function tabItem(t: Tab, active: boolean) {
   return tab;
 }
 
-const showTab = (t: Tab) => (t.kind === 'page' ? showPage(t, { typing: true }) : t.kind === 'diff' ? showDiff(t) : openFile(t.path, { dir: t.dir }));
+const showTab = (t: Tab) => (t.kind === 'page' ? showPage(t, { typing: true }) : t.kind === 'diff' ? showDiff(t) : t.kind === 'agent' ? showAgent(t) : openFile(t.path, { dir: t.dir }));
+function showAgent(t: AgentTab) {
+  const p = paneOfAgent(t);
+  if (p) inPane(p, () => openAgentPanel(t.id));
+}
 
 /** A tab closed: if it was in view, its neighbor shows, or the panel closes with the last one. */
 function closeTab(t: Tab) {
@@ -6892,11 +6938,15 @@ function closeTab(t: Tab) {
   const before = visibleTabs();
   const left = before.filter((x) => x !== t);
   const next = left[Math.min(before.indexOf(t), left.length - 1)] as Tab | undefined;
+  recentTabs = recentTabs.filter((x) => x !== t);
   if (t.kind === 'file') {
     viewerTabs = viewerTabs.filter((x) => x !== t);
     if (lastFile.get(t.dir) === t) lastFile.delete(t.dir);
   } else if (t.kind === 'diff') {
     forgetDiff(t);
+  } else if (t.kind === 'agent') {
+    agentTabs = agentTabs.filter((x) => x !== t);
+    if (lastAgent.get(t.key) === t) lastAgent.delete(t.key);
   } else {
     if (inView && !next) closeBrowser();
     pageTabs = pageTabs.filter((x) => x !== t);
@@ -6908,9 +6958,13 @@ function closeTab(t: Tab) {
     keepPages();
   }
   if (!inView) return renderTabs();
-  if (next) return void showTab(next);
+  if (next) {
+    swapPanel();
+    return void showTab(next);
+  }
   if (t.kind === 'file') closeViewer();
   else if (t.kind === 'diff') closeDiffPanel();
+  else if (t.kind === 'agent') closeAgentPanel();
   renderTabs();
 }
 
@@ -7078,7 +7132,7 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
     viewerTabs.push(own);
   }
   lastFile.set(home, own);
-  if (browserShown() || shownDiff) swapPanel();
+  if (browserShown() || shownDiff || panelAgent !== null) swapPanel();
   closeBrowser({ now: true });
   if (panelAgent) closeAgentPanel(); // (one side panel at a time)
   if (liveBubble) closeLivePanel();
