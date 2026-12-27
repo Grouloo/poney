@@ -247,6 +247,7 @@ export interface Channels {
   'scripts:openUrl': [[url: string], void];
   'browser:attach': [[key: string, id: number], void];
   'browser:external': [[url: string], void];
+  'pdf:page': [[id: number], number];
   'git:status': [[], GitRepoStatus];
   'git:fileStates': [[], FileStates];
   'git:diff': [[file: string, opts?: { staged?: boolean; oldPath?: string }], { diff: string; truncated: boolean }];

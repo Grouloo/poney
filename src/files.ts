@@ -2,7 +2,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { IGNORED_DIRS, SCRATCH, resolveInside } from './agent/tools.ts';
 import { isRecord, isString, list, parseJson, rec } from './unknown.ts';
@@ -43,7 +43,7 @@ export type ViewedFile = {
   mtime: number;
   /** Outside the project (a link of an answer): its absolute path, shown read-only. */
   outside?: boolean;
-} & ({ kind: 'large' | 'binary' } | { kind: 'image'; src: string } | { kind: 'text'; content: string; truncated: boolean });
+} & ({ kind: 'large' | 'binary' } | { kind: 'image'; src: string } | { kind: 'pdf'; src: string } | { kind: 'text'; content: string; truncated: boolean });
 
 export async function readFileForViewer(cwd: string, rel: string, scratch: string | null = null): Promise<ViewedFile> {
   let abs: string;
@@ -70,6 +70,8 @@ export async function readFileForViewer(cwd: string, rel: string, scratch: strin
   try {
     const buf = Buffer.alloc(Math.min(st.size, MAX_TEXT));
     await handle.read(buf, 0, buf.length, 0);
+    // (its mark can come after a few bytes; the file's address: Chromium's PDF viewer reads it)
+    if (ext === '.pdf' && buf.subarray(0, 1024).includes('%PDF-')) return { ...base, kind: 'pdf', src: pathToFileURL(abs).href };
     if (buf.subarray(0, 8000).includes(0)) return { ...base, kind: 'binary' };
     return { ...base, kind: 'text', content: buf.toString('utf8'), truncated: st.size > MAX_TEXT };
   } finally {

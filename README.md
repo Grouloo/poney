@@ -143,8 +143,9 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
 - **Address bar** (the browser's, or a click on the path of the file shown): it suggests the open tabs, the pages
   visited, the project's files and a Google search, and completes the addresses known. ↑ ↓ ↩ choose, ⌘↩ opens in a new
   tab (`src/renderer/suggest.ts`).
-- **Viewer**: syntax highlighting, images, Markdown formatted (with a "Code" button for the source); paths in the
-  agent's actions are clickable. Text files can be edited there and saved.
+- **Viewer**: syntax highlighting, images, Markdown formatted (with a "Code" button for the source), PDF (Chromium's own
+  viewer: pages, zoom, ⌘F, "Citer" with the page's number; written again, it stays at its page; `src/pdf.ts`); paths in
+  the agent's actions are clickable. Text files can be edited there and saved.
 - **Git**, the second section of the files card (⇧⌘G, ⇧⌘F back to the files): "Synchroniser" (fast-forward only; a
   branch without upstream is published; without a remote, the button sets one, an existing repository or a new one on
   GitHub), staged files, changes, recent commits, a diff per file. The remote is fetched at most every 5 minutes while

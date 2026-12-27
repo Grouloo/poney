@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, Notification, ipcMain, dialog, safeStorage, shell, nativeImage, nativeTheme, screen, clipboard, session as electronSession } from 'electron';
+import { app, BrowserWindow, Menu, Notification, ipcMain, dialog, safeStorage, shell, nativeImage, nativeTheme, screen, clipboard, session as electronSession, webContents } from 'electron';
 import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -24,6 +24,7 @@ import { credentialEnv, gitClone, type RemoteToken, gitFileStates, gitBranches, 
 import { migrateLegacy, rebuildHistory, rebuildForAction, recapOf } from './agent/rebuild.ts';
 import { ScriptRunner, readScripts } from './scripts.ts';
 import { ElectronBrowsers, BROWSER_PARTITION } from './browser.ts';
+import { PDF_PARTITION, isPdfFile, pdfPage, watchPdf } from './pdf.ts';
 import { startBrowserServer, type BrowserServer } from './browser-mcp.ts';
 import { checkTor, torStatus, newCircuits, findTorProxy, requireTor, proxyEnv } from './agent/tor.ts';
 import { errorMessage, isBoolean, isNumber, isRecord, isString, isStringArray, list, parseJson, rec, str } from './unknown.ts';
@@ -1555,6 +1556,10 @@ async function syncAgyBrowser() {
 }
 handle('browser:attach', [isString, isNumber], (key, id) => browsers.attach(key, id));
 handle('browser:external', [isString], (url) => { if (/^https?:\/\//i.test(url)) void shell.openExternal(url); });
+handle('pdf:page', [isNumber], (id) => {
+  const wc = webContents.fromId(id);
+  return wc?.session === electronSession.fromPartition(PDF_PARTITION) ? pdfPage(wc) : 1;
+});
 // (a server's address, as its output gave it: on this machine only)
 handle('scripts:openUrl', [isString], (url) => { if (/^https?:\/\/(localhost|127\.0\.0\.1|\[::1?\]|[\w.-]+\.local)(:\d+)?(\/|$)/i.test(url)) void shell.openExternal(url); });
 handle('git:status', [], () => gitStatus(viewCwd()));
@@ -1692,13 +1697,15 @@ function createWindow() {
   });
   win = window;
   // A page of the browser panel: in its own partition, without Node, with only Poney's script for the selection.
+  // Or a PDF of the file viewer: that file alone, in a partition of its own.
   window.webContents.on('will-attach-webview', (e, prefs, params) => {
-    if (params.partition !== BROWSER_PARTITION || !/^(https?:|about:blank)/.test(params.src || 'about:blank')) return e.preventDefault();
-    prefs.preload = path.join(here, 'browser-preload.cjs');
     prefs.nodeIntegration = false;
     prefs.nodeIntegrationInSubFrames = false;
     prefs.contextIsolation = true;
     prefs.sandbox = true;
+    if (params.partition === PDF_PARTITION && isPdfFile(params.src ?? '')) return void delete prefs.preload;
+    if (params.partition !== BROWSER_PARTITION || !/^(https?:|about:blank)/.test(params.src || 'about:blank')) return e.preventDefault();
+    prefs.preload = path.join(here, 'browser-preload.cjs');
     prefs.backgroundThrottling = false; // (a harness drives it while the panel is closed)
   });
   window.loadFile(path.join(here, 'renderer', 'index.html'));
@@ -1740,9 +1747,11 @@ function createWindow() {
 
 /** The browser panel's pages: no permission given to the sites (camera, notifications…), new windows opened in a tab. */
 function setupBrowserPartition() {
-  const ses = electronSession.fromPartition(BROWSER_PARTITION);
-  ses.setPermissionRequestHandler((_wc, permission, done) => done(permission === 'fullscreen' || permission === 'clipboard-sanitized-write'));
-  ses.setPermissionCheckHandler((_wc, permission) => permission === 'fullscreen' || permission === 'clipboard-sanitized-write');
+  const pdfs = electronSession.fromPartition(PDF_PARTITION);
+  for (const ses of [electronSession.fromPartition(BROWSER_PARTITION), pdfs]) {
+    ses.setPermissionRequestHandler((_wc, permission, done) => done(permission === 'fullscreen' || permission === 'clipboard-sanitized-write'));
+    ses.setPermissionCheckHandler((_wc, permission) => permission === 'fullscreen' || permission === 'clipboard-sanitized-write');
+  }
   app.on('web-contents-created', (_, wc) => {
     if (wc.getType() !== 'webview') return;
     // ⌘F in a page: Poney's search bar (the keys typed in a page never reach the window).
@@ -1752,7 +1761,18 @@ function setupBrowserPartition() {
       e.preventDefault();
       send('browser:find', wc.id);
     });
-    wc.on('will-navigate', (e, url) => { if (!/^(https?|about|data|blob):/i.test(url)) e.preventDefault(); }); // (no file:// from a page)
+    const isPdf = wc.session === pdfs;
+    wc.on('will-navigate', (e, url) => {
+      if (isPdf || !/^(https?|about|data|blob):/i.test(url)) e.preventDefault(); // (no file:// from a page)
+      if (isPdf && /^https?:/i.test(url)) send('browser:open', { id: wc.id, url, behind: false }); // (a link of a PDF: in a tab beside it)
+    });
+    // (a selection ends where the pointer is: the button to quote it goes there)
+    if (isPdf) watchPdf(wc, (selection) => {
+      if (!win || win.isDestroyed()) return;
+      const at = screen.getCursorScreenPoint();
+      const { x, y } = win.getContentBounds();
+      send('pdf:selection', { id: wc.id, ...selection, x: at.x - x, y: at.y - y });
+    });
     wc.setWindowOpenHandler(({ url, disposition }) => {
       // (opened by a harness: in place, the page it drives being the one it sees)
       if (/^https?:/i.test(url)) {
@@ -1791,7 +1811,11 @@ function appMenu() {
     } satisfies Electron.MenuItemConstructorOptions] : []),
     { role: 'fileMenu' },
     { role: 'editMenu' },
-    { label: 'Conversation', submenu: [{ label: 'Renommer', accelerator: 'CmdOrCtrl+R', click: toWindow('ui:renameConversation') }] },
+    { label: 'Conversation', submenu: [
+      { label: 'Renommer', accelerator: 'CmdOrCtrl+R', click: toWindow('ui:renameConversation') },
+      // (in the menu for the PDFs: their viewer's keys reach neither the window nor the page it is in)
+      { label: 'Rechercher…', accelerator: 'CmdOrCtrl+F', click: toWindow('ui:find') },
+    ] },
     {
       label: 'View',
       submenu: [

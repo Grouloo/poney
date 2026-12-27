@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isPdfFile } from '../src/pdf.ts';
 import { bringInto, freeName, imagePath, readFileForViewer } from '../src/files.ts';
 
 const tmp = () => fs.mkdtemp(path.join(os.tmpdir(), 'poney-files-'));
@@ -40,6 +42,16 @@ test('files dropped on the files panel: an image copied, Finder files moved, nev
   await assert.rejects(bringInto([project], path.join(project, 'assets'), { move: true }), /ne peut pas aller dans lui-même/);
   // Already in that folder: left as it is.
   assert.deepEqual(await bringInto([path.join(project, 'pony.jpg')], project, { move: true }), []);
+});
+
+test('the viewer gives a PDF by its address, and a file only named so by its content', async () => {
+  const root = await tmp();
+  await fs.writeFile(path.join(root, 'été 1#.pdf'), '%PDF-1.7\n\0\0');
+  await fs.writeFile(path.join(root, 'faux.pdf'), 'pas un PDF');
+  const pdf = await readFileForViewer(root, 'été 1#.pdf');
+  assert.ok(pdf.kind === 'pdf' && isPdfFile(pdf.src) && fileURLToPath(pdf.src).endsWith('1#.pdf'));
+  assert.equal((await readFileForViewer(root, 'faux.pdf')).kind, 'text');
+  for (const url of ['file:///a/b.html', 'https://example.com/a.pdf', 'file://serveur/a.pdf', '']) assert.equal(isPdfFile(url), false);
 });
 
 test('the viewer reads a file outside the project, marked so, by its absolute path', async () => {

@@ -2432,10 +2432,14 @@ let foundAt = 0;
 
 function openFind() {
   closeFind(); // (what was searched before, if it is something else)
-  const page = findZone === 'browser' && browserShown() ? currentPage() : undefined;
+  // (a page that has the keyboard: a PDF takes it as it opens, without a click)
+  const typing = document.activeElement;
+  if (typing && typing === shownPdf()) findZone = 'viewer';
+  else if (typing && typing === currentPage() && browserShown()) findZone = 'browser';
+  const page = findZone === 'browser' && browserShown() ? currentPage() : findZone === 'viewer' ? shownPdf() : undefined;
   findPage = page && ready.has(page) && !/^(about:blank)?$/.test(pageUrl(page)) && !failures.has(page) ? page : null;
-  findRoot = findPage ? browserBody : findZone === 'viewer' && !$('viewer').classList.contains('hidden') ? $('viewerBody') : focused.transcript;
-  const sel = (findPage ? quoteFromPage?.text : window.getSelection()?.toString())?.trim();
+  findRoot = findPage ? findPage.parentElement : findZone === 'viewer' && !$('viewer').classList.contains('hidden') ? $('viewerBody') : focused.transcript;
+  const sel = (findPage ? quoteFromPage?.text.trim() : window.getSelection()?.toString())?.trim();
   if (quoteFromPage) hideQuoteBtn();
   if (sel && !sel.includes('\n')) findInput.value = sel;
   findBar.classList.remove('hidden');
@@ -2514,6 +2518,7 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
   openFind();
 });
+window.api.onFind(openFind); // (the application's menu)
 window.addEventListener('resize', placeFind);
 
 // ---------- quote a passage of the conversation (select it, then "Citer") ----------
@@ -2525,7 +2530,7 @@ quoteBtn.title = 'Citer ce passage dans votre message';
 document.body.appendChild(quoteBtn);
 let quoteRange: Range | null = null;
 let quoteFile = false; // (the passage is of the file in the viewer)
-let quoteFromPage: { text: string; from: string; key: string | null } | null = null; // (a passage of a page of the browser panel)
+let quoteFromPage: { text: string; from: string; key: string | null } | null = null; // (a passage of a page of the browser panel, or of a PDF)
 
 /** The selected text; formulas give back their LaTeX source instead of their rendering. */
 function selectionText(range: Range) {
@@ -3112,7 +3117,7 @@ const isRunning = (key: string) => Boolean(everyConversation.find((c) => c.id ==
 /** The conversation whose harness is at work in a tab, if any. */
 const busyIn = (t: PageTab) => [...drivers].find(([key, x]) => x === t && isRunning(key))?.[0];
 
-function newPageTab(dir: string, { url = '', beside }: { url?: string; beside?: PageTab } = {}): PageTab {
+function newPageTab(dir: string, { url = '', beside }: { url?: string; beside?: Tab } = {}): PageTab {
   const tab: PageTab = { kind: 'page', n: beside ? placeAfter(beside.n) : placeAfter(), dir, url, title: '', page: null, usedAt: Date.now() };
   pageTabs.push(tab);
   return tab;
@@ -3124,6 +3129,7 @@ function wake(tab: PageTab): Webview {
   if (tab.page) return tab.page;
   const page = document.createElement('webview') as Webview;
   page.setAttribute('partition', 'persist:browser');
+  page.setAttribute('plugins', ''); // (Chromium's PDF viewer)
   page.setAttribute('allowpopups', ''); // (asked of the main process, which denies the window: the page opens in a tab)
   page.setAttribute('src', tab.url || 'about:blank');
   page.addEventListener('dom-ready', () => {
@@ -3226,7 +3232,7 @@ function openBrowser({ url }: { url?: string } = {}) {
   if (again || (same.page && failures.has(same.page))) loadInPage(wake(same), url);
 }
 /** An address in a tab of its own (the one shown, if it is blank). */
-function openPage(url: string, { dir = panelDir(), beside, behind = false }: { dir?: string; beside?: PageTab; behind?: boolean } = {}) {
+function openPage(url: string, { dir = panelDir(), beside, behind = false }: { dir?: string; beside?: Tab; behind?: boolean } = {}) {
   const blank = !beside && shownPage?.dir === dir && isBlank(shownPage) ? shownPage : null;
   const tab = blank ?? newPageTab(dir, { url, beside });
   if (blank) loadInPage(wake(blank), url);
@@ -3350,14 +3356,16 @@ window.api.onBrowserUsed(({ key }) => {
 // A page opens another (target="_blank", ⌘ click): a tab beside its own.
 window.api.onBrowserOpen(({ id, url, behind }) => {
   const from = pageTabs.find((t) => t.page && ready.has(t.page) && t.page.getWebContentsId() === id);
-  if (from) openPage(url, { dir: from.dir, beside: from, behind: behind || from !== shownPage || !browserShown() });
+  if (from) return openPage(url, { dir: from.dir, beside: from, behind: behind || from !== shownPage || !browserShown() });
+  const file = shownFile(); // (a link of the PDF in view)
+  if (file?.pdf && isPage(file.pdf.page, id)) openPage(url, { dir: file.dir, beside: file, behind });
 });
 
 // ⌘F typed in a page: the window does not see its keys, the app passes it on.
 window.api.onBrowserFind((id) => {
-  const page = currentPage();
-  if (!browserShown() || !page || !ready.has(page) || page.getWebContentsId() !== id) return;
-  findZone = 'browser';
+  if (browserShown() && isPage(currentPage(), id)) findZone = 'browser';
+  else if (isPage(shownPdf(), id)) findZone = 'viewer';
+  else return;
   openFind();
 });
 
@@ -6736,7 +6744,7 @@ function viewing(): Viewing | null {
 // by side of two projects: the tabs of both, each project's behind its icon.
 /** A file open in the viewer. `owner`: the conversation of a private file (.poney/). */
 // (previewed: with a link's lines marked, the formatted view, until "Code" is asked for)
-interface FileTab { kind: 'file'; n: number; path: string; dir: string; owner: string | null; scroll: number; state?: string; lines?: Lines; previewed?: boolean }
+interface FileTab { kind: 'file'; n: number; path: string; dir: string; owner: string | null; scroll: number; state?: string; lines?: Lines; previewed?: boolean; pdf?: { page: Webview; src: string; mtime: number } }
 /** The diff of a file, of its staged changes or of the others. */
 interface DiffTab { kind: 'diff'; n: number; path: string; oldPath?: string; staged: boolean; dir: string; scroll: number }
 type Tab = FileTab | DiffTab | PageTab;
@@ -6775,6 +6783,7 @@ const PAGE_ICON = $('browserBtn').querySelector('svg')!.outerHTML.replace('<svg'
 function renderTabs() {
   const bars = [$('viewerTabs'), $('diffTabs'), $('browserTabs')];
   if (bars.some((b) => b.querySelector('.rename-file'))) return; // (a name being typed: drawn again after)
+  dropPdfs();
   const tabs = visibleTabs();
   const several = new Set(tabs.map((t) => t.dir)).size > 1;
   const file = shownFile();
@@ -6884,6 +6893,8 @@ function closeViewer() {
   closeDiffPanel();
   const tab = shownFile();
   if (tab) tab.scroll = $('viewerBody').scrollTop;
+  if (tab?.pdf && tab.pdf.page === findPage) closeFind();
+  if (tab?.pdf && quoteFromPage) hideQuoteBtn();
   viewerSelection = null;
   openPath = null;
   $('viewer').classList.add('hidden');
@@ -7054,6 +7065,9 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
   if (!again && !outside) showOpeners(f.path);
   document.querySelectorAll<HTMLElement>('.tree .node').forEach((n) => n.classList.toggle('active', n.dataset.path === f.path));
 
+  if (findPage && findPage !== own.pdf?.page) closeFind();
+  if (quoteFromPage && !again) hideQuoteBtn();
+  $('viewer').classList.toggle('pdf', f.kind === 'pdf');
   const editable = f.kind === 'text' && !f.truncated && !outside;
   $<HTMLButtonElement>('viewerEdit').classList.toggle('hidden', !editable);
   if (editor?.path === f.path) return; // (being edited: the text typed stays, the file on disk is not drawn over it)
@@ -7095,6 +7109,10 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
     img.src = f.src;
     img.alt = f.path;
     body.appendChild(img);
+  } else if (f.kind === 'pdf') {
+    $('viewerInfo').textContent = formatSize(f.size);
+    body.replaceChildren();
+    showPdf(own, f);
   } else {
     $('viewerInfo').textContent = f.size !== undefined ? formatSize(f.size) : '';
     const msg = f.kind === 'error' ? f.message : f.kind === 'binary' ? 'Fichier binaire : aperçu indisponible.' : 'Fichier trop volumineux pour l’aperçu.';
@@ -7102,6 +7120,57 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
   }
   body.scrollTop = scroll;
 }
+
+// ---------- PDF: Chromium's own viewer (pages, zoom, printing), one per tab ----------
+const isPage = (page: Webview | undefined, id: number) => Boolean(page && ready.has(page) && page.getWebContentsId() === id);
+/** The PDF in view. */
+function shownPdf() {
+  const file = shownFile();
+  return $('viewer').classList.contains('pdf') ? file?.pdf?.page : undefined;
+}
+function showPdf(tab: FileTab, f: { src: string; mtime: number }) {
+  const { pdf } = tab;
+  if (!pdf || pdf.src !== f.src) {
+    pdf?.page.remove();
+    const page = document.createElement('webview') as Webview;
+    page.setAttribute('partition', 'persist:pdf');
+    page.setAttribute('plugins', '');
+    page.setAttribute('allowpopups', ''); // (its links: asked of the main process, which opens them in a tab)
+    page.setAttribute('src', `${f.src}#navpanes=0`); // (the panel is narrow: without the pages' thumbnails, a click away)
+    page.addEventListener('dom-ready', () => ready.add(page));
+    page.addEventListener('focus', () => { findZone = 'viewer'; hideAddressMenu(); }); // (a click in it is not seen here)
+    page.addEventListener('found-in-page', (e) => onFoundInPage(page, e));
+    $('viewerPdf').appendChild(page);
+    tab.pdf = { page, src: f.src, mtime: f.mtime };
+  } else if (pdf.mtime !== f.mtime) {
+    pdf.mtime = f.mtime;
+    void reloadPdf(pdf.page);
+  }
+  for (const page of $('viewerPdf').children) page.classList.toggle('current', page === tab.pdf?.page);
+}
+/** Written again (by the agent, say): the new one, at the page that was in view. */
+async function reloadPdf(page: Webview) {
+  if (!ready.has(page)) return;
+  if (page === findPage) closeFind();
+  const at = await window.api.pdfPage(page.getWebContentsId());
+  const url = new URL(page.getURL());
+  url.hash = `navpanes=0&page=${at}`;
+  await page.loadURL(url.href).catch(() => {});
+  if (page.isConnected) page.reload(); // (the same file with another page: read again only so)
+}
+/** The PDFs whose tab is gone. */
+function dropPdfs() {
+  for (const page of $('viewerPdf').children) if (!viewerTabs.some((t) => t.pdf?.page === page)) page.remove();
+}
+// A selection in a PDF: the "Citer" button where it ends.
+window.api.onPdfSelection(({ id, text, page, x, y }) => {
+  const file = shownFile();
+  if (!file || !isPage(shownPdf(), id)) return;
+  if (!text.trim()) return void (quoteFromPage && hideQuoteBtn());
+  const box = $('viewerPdf').getBoundingClientRect(); // (the pointer can be elsewhere: ⌘A)
+  const within = (v: number, from: number, to: number) => Math.min(Math.max(v, from + 40), to - 40);
+  showQuoteAt(within(x, box.left, box.right), within(y, box.top, box.bottom), { text: text.trim(), from: `\`${file.path}\` (p. ${page})`, key: sessionOf(viewerPane ?? focused) });
+});
 
 /** The lines a link points at: marked, and brought to the upper third of the viewer. */
 function markLines(body: HTMLElement, { from, to }: Lines) {
