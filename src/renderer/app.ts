@@ -3238,12 +3238,10 @@ function openPage(url: string, { dir = panelDir(), beside, behind = false }: { d
 
 /** The panel on a page's tab. `typing`: a blank one, asked for by the user, puts the cursor in the address bar. */
 function showPage(tab: PageTab, { typing = false } = {}) {
-  const fromFile = !$('viewer').classList.contains('hidden');
-  if (fromFile && !leaveEditor(null)) return; // (a file being edited stays: the user said so)
-  if (fromFile || browserShown()) swapPanel();
+  if (shownFile() && !leaveEditor(null)) return; // (a file being edited stays: the user said so)
+  if (shownTab()) swapPanel();
   closeViewer();
   closeAgentPanel();
-  closeDiffPanel();
   if (liveBubble) closeLivePanel();
   if (findPage && findPage !== tab.page) closeFind();
   if (quoteFromPage) hideQuoteBtn();
@@ -4840,7 +4838,6 @@ async function syncFocusedView() {
   greyChat(Boolean(next));
   await window.api.observeProject(next === OFF_KEY ? null : next);
   closeViewer(); // (what was open belongs to the other project; its tabs come back with it)
-  closeDiffPanel();
   expanded.clear();
   refreshTree();
 }
@@ -5244,13 +5241,10 @@ function showSession(view: SessionView) {
   transcript.scrollTop = typeof pos === 'number' ? pos : transcript.scrollHeight;
 }
 
-// Each conversation keeps its own side panels (a sub-agent, a diff): they leave with it, and come back when it is
-// shown again. The files and web pages are the project's: the panel stays open from one of its conversations to
+// Each conversation keeps the sub-agent its side panel showed: it leaves with it, and comes back when it is shown
+// again. The files, diffs and web pages are the project's: the panel stays open from one of its conversations to
 // another, and each project finds its tab again. (Not in a split view: the panel floats over a pane there.)
-type KeptPanel =
-  | { kind: 'agent'; id: number }
-  | { kind: 'diff'; file: Pick<GitFile, 'path' | 'oldPath'>; staged: boolean };
-const keptPanels = new Map<string, KeptPanel>(); // by conversation
+const keptAgents = new Map<string, number>(); // conversation -> its sub-agent
 const projectPanels = new Map<string, Tab>(); // project folder -> the tab its panel showed when it was left
 /** The panel of the conversation left for one of the folder `to`: kept, then closed if it is another project's. False: a file being edited stays (the user said so). */
 function leavePanel(to: string | undefined): boolean {
@@ -5258,18 +5252,15 @@ function leavePanel(to: string | undefined): boolean {
   const key = sessionOf(pane);
   const stays = to === activeDir() && !shownFile()?.owner; // (a conversation's private file goes with it)
   if (!stays && !leaveEditor(null)) return false;
-  const kept: KeptPanel | null = shownAgent() !== null ? { kind: 'agent', id: shownAgent()! }
-    : diffFile ? { kind: 'diff', file: { path: diffFile.path, oldPath: diffFile.oldPath }, staged: diffFile.staged }
-      : null;
+  const agent = shownAgent();
   if (key) {
-    if (kept) keptPanels.set(key, kept);
-    else keptPanels.delete(key);
+    if (agent !== null) keptAgents.set(key, agent);
+    else keptAgents.delete(key);
   }
-  const tab = browserShown() ? shownPage : shownFile();
+  const tab = shownTab();
   if (tab) projectPanels.set(activeDir(), tab);
   else projectPanels.delete(activeDir());
   closeAgentPanel();
-  closeDiffPanel();
   if (liveBubble) closeLivePanel();
   if (stays) return true;
   closeViewer();
@@ -5279,17 +5270,17 @@ function leavePanel(to: string | undefined): boolean {
 /** The panel the conversation shown had when it was left, else its project's. */
 async function restorePanel(key: string) {
   if (split) return;
-  const kept = keptPanels.get(key);
-  if (kept?.kind === 'agent') return openAgentPanel(kept.id);
-  if (kept) return openDiff({ ...kept.file, status: '' }, kept.staged);
+  const agent = keptAgents.get(key);
+  if (agent !== undefined) return openAgentPanel(agent);
   const tab = projectPanels.get(activeDir());
-  if (tab && !browserShown() && !shownFile() && visibleTabs().includes(tab)) await showTab(tab);
+  if (tab && !shownTab() && visibleTabs().includes(tab)) await showTab(tab);
 }
 /** A tab of a project no longer in view: the panel closes on it, and lists the tabs of those that are. */
 function fitPanel() {
   if (browserShown() && shownPage && !visibleTabs().includes(shownPage)) closeBrowser();
   const file = shownFile();
   if (file && !visibleTabs().includes(file)) closeViewer();
+  if (shownDiff && !visibleTabs().includes(shownDiff)) closeDiffPanel();
   renderTabs();
 }
 
@@ -6279,11 +6270,15 @@ let gitState: GitRepoStatus | null = null;
 let gitRefresh = 0;
 let gitSyncing = false;
 let gitError = '';
-let diffFile: (Pick<GitFile, 'path' | 'oldPath'> & { staged: boolean }) | null = null; // the file in the diff panel: { path, oldPath, staged }
+let diffTabs: DiffTab[] = [];
+let shownDiff: DiffTab | null = null; // the tab the diff panel shows
+let diffAsked = 0; // (the last one asked for: an older one, slower, is dropped)
+const lastDiff = new Map<string, DiffTab>(); // project folder -> its diff shown last
 let collapsedGit = new Set<string>();
 try { collapsedGit = new Set(JSON.parse(localStorage.getItem('gitCollapsed') || '[]') as string[]); } catch {}
 
 async function refreshGit({ force = false } = {}) {
+  if (shownDiff) void drawDiff(shownDiff);
   if (filesSection !== 'git') return;
   const dir = viewOff() ? '' : viewDir();
   const run = ++gitRefresh;
@@ -6292,11 +6287,7 @@ async function refreshGit({ force = false } = {}) {
   gitState = st;
   renderGit();
   renderFilesHead();
-  if (diffFile) {
-    const { path, staged } = diffFile;
-    const file = st.repo ? (staged ? st.staged : st.unstaged).find((f) => f.path === path) : undefined;
-    if (file) openDiff(file, staged, { keepScroll: true }); else closeDiffPanel();
-  }
+  if (st.repo) dropDiffs(dir, st);
   if (!st.repo || !st.hasRemote || gitSyncing || (!force && Date.now() - (lastFetch.get(dir) ?? 0) < FETCH_EVERY_MS)) return;
   lastFetch.set(dir, Date.now());
   try { await window.api.gitFetch(); } catch { return; } // (offline: the counts stay as they are)
@@ -6322,12 +6313,14 @@ function gitFileRow(file: GitFile, staged: boolean) {
   const li = document.createElement('li');
   const node = li.appendChild(div('node git-file'));
   node.dataset.git = `${staged ? 'staged' : 'unstaged'}:${file.path}`;
-  node.classList.toggle('active', diffFile?.staged === staged && diffFile.path === file.path);
+  node.classList.toggle('active', isShownDiff(file.path, staged));
   node.innerHTML = `${fileIconSvg(name)}<span class="name"></span><span class="git-dir"></span><span class="git-letter ${esc(file.status)}">${esc(file.status)}</span>`;
   node.querySelector<HTMLElement>('.name')!.textContent = name;
   node.querySelector<HTMLElement>('.git-dir')!.textContent = folder;
   node.title = file.oldPath ? `${file.oldPath} → ${file.path}` : file.path;
   node.onclick = () => openDiff(file, staged);
+  node.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
+  node.addEventListener('auxclick', (e) => { if (e.button === 1) void openDiff(file, staged, { tab: true }); });
   return li;
 }
 function renderGit() {
@@ -6552,40 +6545,99 @@ for (const id of ['tokenUrl', 'tokenValue', 'tokenUser']) $<HTMLInputElement>(id
 });
 settingsDialog.addEventListener('close', () => { $<HTMLInputElement>('tokenValue').value = ''; });
 
-// The diff of a file, in its own side panel.
+// The diff of a file, in a tab of the side panel. A click replaces the project's last one, a middle click opens
+// it in a tab of its own.
+const isShownDiff = (path: string, staged: boolean) => shownDiff?.dir === viewDir() && shownDiff.staged === staged && shownDiff.path === path;
+function markShownDiff() {
+  for (const n of document.querySelectorAll<HTMLElement>('.git-file')) {
+    const [side = '', ...path] = (n.dataset.git ?? '').split(':');
+    n.classList.toggle('active', isShownDiff(path.join(':'), side === 'staged'));
+  }
+}
+/** The diff leaves the panel; its tab stays. */
 function closeDiffPanel() {
-  diffFile = null;
+  diffAsked++; // (one still being read: no longer wanted)
+  if (shownDiff) shownDiff.scroll = $('diffPanelBody').scrollTop;
+  shownDiff = null;
   $('diffPanel').classList.add('hidden');
-  document.querySelectorAll<HTMLElement>('.git-file.active').forEach((n) => n.classList.remove('active'));
+  markShownDiff();
 }
 $<HTMLButtonElement>('diffPanelClose').onclick = closeDiffPanel;
-async function openDiff(file: GitFile, staged: boolean, { keepScroll = false } = {}) {
-  const body = $('diffPanelBody');
-  const scroll = keepScroll ? body.scrollTop : 0;
-  if (!keepScroll) {
-    closeViewer(); // (one side panel at a time)
-    closeAgentPanel();
-    if (liveBubble) closeLivePanel();
-    panelOver(paneForFile());
-  }
-  const shown = diffFile = { path: file.path, oldPath: file.oldPath, staged };
-  $('diffPanel').classList.remove('hidden');
-  $('diffPanelSide').textContent = staged ? 'Indexé' : 'Modifié';
-  $('diffPanelPath').textContent = file.path;
-  $('diffPanelPath').title = file.path;
-  for (const n of document.querySelectorAll<HTMLElement>('.git-file')) n.classList.toggle('active', n.dataset.git === `${staged ? 'staged' : 'unstaged'}:${file.path}`);
-  let r: { diff?: string; truncated?: boolean; error?: string };
+
+function openDiff(file: GitFile, staged: boolean, { tab = false } = {}) {
+  const dir = viewDir();
+  const open = diffTabs.find((t) => t.dir === dir && t.path === file.path && t.staged === staged);
+  return showDiff(open ?? { kind: 'diff', n: 0, dir, path: file.path, oldPath: file.oldPath, staged, scroll: 0 }, { beside: tab });
+}
+/** (its changes staged since, or the reverse: the tab follows them to the other side, unless that one has its own) */
+async function readDiff(t: DiffTab): Promise<{ diff?: string; truncated?: boolean; error?: string }> {
+  const read = (staged: boolean) => inFilePane(paneOfDir(t.dir), () => window.api.gitDiff(t.path, { staged, oldPath: t.oldPath }));
   try {
-    r = await window.api.gitDiff(file.path, { staged, oldPath: file.oldPath });
+    const { staged } = t;
+    const here = await read(staged);
+    if (here.diff) return here;
+    const there = await read(!staged);
+    if (!there.diff || t.staged !== staged || diffTabs.some((x) => x !== t && x.dir === t.dir && x.path === t.path)) return here;
+    t.staged = !staged;
+    return there;
   } catch (e) {
-    r = { error: errorText(e) };
+    return { error: errorText(e) };
   }
-  if (shown !== diffFile) return; // (another file was clicked meanwhile)
+}
+/** The panel on a diff's tab, put in the bar if it is new (`beside`: without replacing the last one). */
+async function showDiff(t: DiffTab, { beside = false } = {}) {
+  if (!leaveEditor(null)) return; // (a file being edited stays: the user said so)
+  const run = ++diffAsked;
+  const read = await readDiff(t);
+  if (run !== diffAsked) return; // (another tab was asked for meanwhile)
+  const isNew = !diffTabs.includes(t);
+  const before = shownTab();
+  if (isNew) {
+    const last = lastDiff.get(t.dir);
+    t.n = !beside && last ? last.n : beside && before?.dir === t.dir ? placeAfter(before.n) : placeAfter();
+    if (!beside && last) diffTabs = diffTabs.filter((x) => x !== last);
+    diffTabs.push(t);
+  }
+  lastDiff.set(t.dir, t);
+  if (before) swapPanel();
+  if (!panelsOpen || isNew) panelOver(paneForFile());
+  closeViewer(); // (one side panel at a time)
+  closeAgentPanel();
+  if (liveBubble) closeLivePanel();
+  closeBrowser({ now: true });
+  shownDiff = t;
+  $('diffPanel').classList.remove('hidden');
+  fillDiff(t, read, t.scroll);
+  markShownDiff();
+  renderTabs();
+}
+/** The diff shown, read again where it is scrolled. */
+async function drawDiff(t: DiffTab) {
+  const read = await readDiff(t);
+  if (shownDiff !== t) return;
+  fillDiff(t, read, $('diffPanelBody').scrollTop);
+  markShownDiff();
+}
+function fillDiff(t: DiffTab, r: { diff?: string; truncated?: boolean; error?: string }, scroll: number) {
+  const body = $('diffPanelBody');
+  $('diffPanelSide').textContent = t.staged ? 'Indexé' : 'Modifié';
+  $('diffPanelPath').textContent = t.path;
+  $('diffPanelPath').title = t.path;
   const added = (r.diff?.match(/^\+(?!\+\+)/gm) || []).length;
   const removed = (r.diff?.match(/^-(?!--)/gm) || []).length;
-  $('diffPanelInfo').textContent = `+${added} −${removed}${r.truncated ? ' · tronqué' : ''}`;
+  $('diffPanelInfo').textContent = r.diff ? `+${added} −${removed}${r.truncated ? ' · tronqué' : ''}` : '';
   body.innerHTML = r.diff ? renderDiff(r.diff.trimEnd()) : `<div class="center">${esc(r.error ?? 'Aucune différence.')}</div>`;
   body.scrollTop = scroll;
+}
+/** After a commit: the tabs of the files without changes left go (the one in view stays, and says there is none). */
+function dropDiffs(dir: string, st: { staged: GitFile[]; unstaged: GitFile[] }) {
+  const changed = new Set([...st.staged, ...st.unstaged].map((f) => f.path));
+  for (const t of diffTabs) if (t.dir === dir && t !== shownDiff && !changed.has(t.path)) forgetDiff(t);
+  renderTabs();
+}
+function forgetDiff(t: DiffTab) {
+  diffTabs = diffTabs.filter((x) => x !== t);
+  if (lastDiff.get(t.dir) === t) lastDiff.delete(t.dir);
 }
 renderSection();
 
@@ -6679,20 +6731,22 @@ function viewing(): Viewing | null {
   return { path: openPath, ...(visible ? { visible } : {}), ...(viewerSelection ? { selection: viewerSelection } : {}) };
 }
 
-// ---------- the side panel's tabs: the project's files and its web pages, in one bar ----------
+// ---------- the side panel's tabs: the project's files, its diffs and its web pages, in one bar ----------
 // A click on a file replaces the last one shown, a middle click opens it in a tab of its own. Two conversations side
 // by side of two projects: the tabs of both, each project's behind its icon.
 /** A file open in the viewer. `owner`: the conversation of a private file (.poney/). */
 // (previewed: with a link's lines marked, the formatted view, until "Code" is asked for)
 interface FileTab { kind: 'file'; n: number; path: string; dir: string; owner: string | null; scroll: number; state?: string; lines?: Lines; previewed?: boolean }
-type Tab = FileTab | PageTab;
+/** The diff of a file, of its staged changes or of the others. */
+interface DiffTab { kind: 'diff'; n: number; path: string; oldPath?: string; staged: boolean; dir: string; scroll: number }
+type Tab = FileTab | DiffTab | PageTab;
 let viewerTabs: FileTab[] = [];
 let openDir = ''; // (the project folder of the file shown, openPath)
 const lastFile = new Map<string, FileTab>(); // project folder -> its file shown last
 
 /** A tab's place in the bar: at its end, or just after another. */
 function placeAfter(n?: number) {
-  const all = [...viewerTabs, ...pageTabs].map((t) => t.n);
+  const all = [...viewerTabs, ...diffTabs, ...pageTabs].map((t) => t.n);
   if (n === undefined) return Math.max(0, ...all) + 1;
   const next = Math.min(...all.filter((x) => x > n));
   return Number.isFinite(next) ? (n + next) / 2 : n + 1;
@@ -6703,26 +6757,30 @@ const paneOfDir = (dir: string) => [focused, ...shownPanes()].find((p) => inPane
 const fileDir = (p: Pane) => (observed ? viewDir() : inPane(p, activeDir));
 /** The tab of the file in view, if the viewer is open. */
 const shownFile = () => ($('viewer').classList.contains('hidden') ? undefined : viewerTabs.find((t) => t.path === openPath && t.dir === openDir));
+/** The tab the panel shows, of any kind. */
+const shownTab = (): Tab | null => (browserShown() ? shownPage : shownDiff ?? shownFile() ?? null);
 /** The tabs of the projects in view, each project's together. */
 function visibleTabs(): Tab[] {
   const own = [...new Set(shownPanes().map((p) => inPane(p, activeDir)))];
   const dirs = observed && viewDir() ? [...new Set([...own, viewDir()])] : own;
   // (another project looked at: the files are read there, the conversation's wait)
   const files = viewerTabs.filter((t) => (!observed || t.dir === viewDir()) && (!t.owner || shownPanes().some((p) => sessionOf(p) === t.owner)));
-  return dirs.flatMap((dir) => [...files, ...pageTabs].filter((t) => t.dir === dir).sort((a, b) => a.n - b.n));
+  const diffs = diffTabs.filter((t) => !observed || t.dir === viewDir());
+  return dirs.flatMap((dir) => [...files, ...diffs, ...pageTabs].filter((t) => t.dir === dir).sort((a, b) => a.n - b.n));
 }
 const pageName = (t: PageTab) => (isBlank(t) ? 'Nouvel onglet' : t.title || bareUrl(t.url));
+const DIFF_ICON = '<svg class="file-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7M4.5 6h7M4.5 13h7"/></svg>'; // (+ over −)
 const PAGE_ICON = $('browserBtn').querySelector('svg')!.outerHTML.replace('<svg', '<svg class="file-icon"');
 
 function renderTabs() {
-  const bars = [$('viewerTabs'), $('browserTabs')];
+  const bars = [$('viewerTabs'), $('diffTabs'), $('browserTabs')];
   if (bars.some((b) => b.querySelector('.rename-file'))) return; // (a name being typed: drawn again after)
   const tabs = visibleTabs();
   const several = new Set(tabs.map((t) => t.dir)).size > 1;
   const file = shownFile();
   for (const bar of bars) {
     const scroll = bar.scrollLeft;
-    const current = bar.id === 'viewerTabs' ? file : shownPage;
+    const current = bar.id === 'viewerTabs' ? file : bar.id === 'diffTabs' ? shownDiff : shownPage;
     bar.replaceChildren();
     for (const [i, t] of tabs.entries()) {
       if (several && tabs[i - 1]?.dir !== t.dir) {
@@ -6747,12 +6805,18 @@ function renderTabs() {
   }
 }
 
+// (a panel opening, or made narrower: its tab stays in view)
+const tabInView = new ResizeObserver((bars) => {
+  for (const { target } of bars) target.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+});
+for (const id of ['viewerTabs', 'diffTabs', 'browserTabs']) tabInView.observe($(id));
+
 function tabItem(t: Tab, active: boolean) {
   const tab = document.createElement('div');
-  const name = t.kind === 'file' ? t.path.split('/').pop() ?? t.path : pageName(t);
+  const name = t.kind === 'page' ? pageName(t) : t.path.split('/').pop() ?? t.path;
   tab.className = `viewer-tab ${t.kind}${active ? ' active' : ''}${t.kind === 'file' && t.state ? ` gs-${t.state}` : ''}`; // (a file's Git state, as in the tree)
-  tab.title = t.kind === 'file' ? t.path : isBlank(t) ? name : `${name}\n${t.url}`;
-  tab.innerHTML = `${t.kind === 'file' ? fileIconSvg(name) : PAGE_ICON}<span class="name">${esc(name)}</span><button class="ghost icon" type="button" title="Fermer">✕</button>`;
+  tab.title = t.kind === 'file' ? t.path : t.kind === 'diff' ? `${t.path}\n${t.staged ? 'Modifications indexées' : 'Modifications'}` : isBlank(t) ? name : `${name}\n${t.url}`;
+  tab.innerHTML = `${t.kind === 'file' ? fileIconSvg(name) : t.kind === 'diff' ? DIFF_ICON : PAGE_ICON}<span class="name">${esc(name)}</span><button class="ghost icon" type="button" title="Fermer">✕</button>`;
   tab.onclick = () => { if (!active) void showTab(t); };
   tab.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
   tab.addEventListener('auxclick', (e) => { if (e.button === 1) closeTab(t); });
@@ -6773,7 +6837,7 @@ function tabItem(t: Tab, active: boolean) {
       '-',
       { glyph: 'reveal', label: `Afficher dans ${FILE_MANAGER}`, run: () => inFilePane(paneOfDir(t.dir), () => window.api.revealFile(t.path)) },
       { glyph: 'openWith', label: 'Ouvrir avec…', run: () => openWithMenu(t.path, paneOfDir(t.dir), e.clientX, e.clientY) },
-    ] : [
+    ] : t.kind === 'diff' ? closing : [
       ...closing,
       '-',
       { glyph: 'copy', label: 'Copier l’adresse', disabled: isBlank(t), run: () => navigator.clipboard.writeText(t.url) },
@@ -6783,11 +6847,11 @@ function tabItem(t: Tab, active: boolean) {
   return tab;
 }
 
-const showTab = (t: Tab) => (t.kind === 'page' ? showPage(t, { typing: true }) : openFile(t.path, { dir: t.dir }));
+const showTab = (t: Tab) => (t.kind === 'page' ? showPage(t, { typing: true }) : t.kind === 'diff' ? showDiff(t) : openFile(t.path, { dir: t.dir }));
 
 /** A tab closed: if it was in view, its neighbor shows, or the panel closes with the last one. */
 function closeTab(t: Tab) {
-  const inView = t.kind === 'page' ? t === shownPage && browserShown() : t === shownFile();
+  const inView = t === shownTab();
   if (inView && t.kind === 'file' && !leaveEditor(null)) return;
   const before = visibleTabs();
   const left = before.filter((x) => x !== t);
@@ -6795,6 +6859,8 @@ function closeTab(t: Tab) {
   if (t.kind === 'file') {
     viewerTabs = viewerTabs.filter((x) => x !== t);
     if (lastFile.get(t.dir) === t) lastFile.delete(t.dir);
+  } else if (t.kind === 'diff') {
+    forgetDiff(t);
   } else {
     if (inView && !next) closeBrowser();
     pageTabs = pageTabs.filter((x) => x !== t);
@@ -6808,7 +6874,8 @@ function closeTab(t: Tab) {
   if (!inView) return renderTabs();
   if (next) return void showTab(next);
   if (t.kind === 'file') closeViewer();
-  else renderTabs();
+  else if (t.kind === 'diff') closeDiffPanel();
+  renderTabs();
 }
 
 /** The viewer closes; its tabs stay, for when a file or a page of the project is shown again. */
@@ -6967,16 +7034,14 @@ async function openFile(rel: string, { keepScroll = false, over, tab = false, ed
   } else {
     const last = lastFile.get(home);
     own = { kind: 'file', n: 0, path: f.path, dir: home, owner: f.path.startsWith('.poney/') ? sessionOf(viewerPane ?? focused) : null, scroll, state: home === listedDir ? treeStates[f.path] : undefined, lines: marks, previewed: preview };
-    const beside = tab && (current ?? (browserShown() ? shownPage : last));
+    const beside = tab && (shownTab() ?? last);
     own.n = !tab && last ? last.n : beside && beside.dir === home ? placeAfter(beside.n) : placeAfter();
     if (!tab && last) viewerTabs = viewerTabs.filter((t) => t !== last); // (a click replaces the file shown)
     viewerTabs.push(own);
   }
   lastFile.set(home, own);
-  if (browserShown()) {
-    swapPanel();
-    closeBrowser({ now: true });
-  }
+  if (browserShown() || shownDiff) swapPanel();
+  closeBrowser({ now: true });
   if (panelAgent) closeAgentPanel(); // (one side panel at a time)
   if (liveBubble) closeLivePanel();
   closeDiffPanel();
