@@ -19,12 +19,14 @@ for (const [rel, text] of Object.entries(script.files || {})) {
   fs.mkdirSync(require('path').dirname(file), { recursive: true });
   fs.writeFileSync(file, text);
 }
+// (written after the stream, as agy does)
+for (const [rel, text] of Object.entries(script.late || {})) setTimeout(() => fs.appendFileSync(require('path').join(process.env.AGY_BRAIN, rel), text), 150);
 if (script.stderr) process.stderr.write(script.stderr);
 for (const line of script.stdout) process.stdout.write(JSON.stringify(line) + '\\n');
 setTimeout(() => process.exit(script.code || 0), script.sleep || 0);
 `;
 
-interface Script { stdout: unknown[]; stderr?: string; code?: number; sleep?: number; files?: Record<string, string> }
+interface Script { stdout: unknown[]; stderr?: string; code?: number; sleep?: number; files?: Record<string, string>; late?: Record<string, string> }
 
 async function fakeAgy() {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'poney-agy-'));
@@ -210,6 +212,35 @@ test('the reasoning and the sub-agents\' steps come from agy\'s logs', async () 
   await script({ stdout: [result({ conversation_id: 'main', status: 'SUCCESS', response: 'ok' })] });
   await agent.send('merci');
   assert.ok(!events.some((e) => e.type === 'assistant_end' || e.agentId !== undefined));
+});
+
+test('a reasoning written in the log after its answer still goes before it', async () => {
+  const { agent, events, script } = await fakeAgy();
+  const file = 'main/.system_generated/logs/transcript_full.jsonl';
+  const line = (x: object) => `${JSON.stringify(x)}\n`;
+  const steps = (thinking: boolean): Script => ({
+    files: { [file]: line({ step_index: 0, type: 'USER_INPUT', content: 'salut' }) },
+    late: thinking ? { [file]: line({ step_index: 1, type: 'PLANNER_RESPONSE', thinking: 'Il me salue.', content: 'Bonjour.' }) } : {},
+    sleep: 300,
+    stdout: [
+      { event: 'init', conversation_id: 'main', init: {} },
+      step('main', 1, { state: 'DONE', step_type: 'agent_response', text_delta: 'Bonjour.' }),
+      result({ conversation_id: 'main', status: 'SUCCESS', response: 'Bonjour.' }),
+    ],
+  });
+  await script(steps(true));
+  await agent.send('salut');
+  assert.deepEqual(of(events, 'assistant_end').map((e) => [e.text, e.thinking]), [['Bonjour.', 'Il me salue.']]);
+  assert.equal(of(events, 'assistant_start').length, 1);
+  assert.equal(events.at(-1)?.type, 'turn_end');
+
+  // No reasoning at all: the answer ends all the same, and one followed by a tool ends before it.
+  const other = await fakeAgy();
+  const plain = steps(false);
+  plain.stdout.splice(2, 0, step('main', 2, { state: 'DONE', step_type: 'tool', tool_name: 'list_dir', tool_info: { name: 'list_dir', output: '' } }));
+  await other.script(plain);
+  await other.agent.send('salut');
+  assert.deepEqual(other.events.map((e) => e.type).filter((t) => /^(assistant|action)_/.test(t)), ['assistant_start', 'assistant_end', 'action_start', 'action_end']);
 });
 
 test('what goes wrong with agy is said once, in the words of the interface', async () => {

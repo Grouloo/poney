@@ -179,6 +179,7 @@ interface Gen {
   text: string;
   thinking: string;
   agentId?: number;
+  done?: boolean; // (all written, but its reasoning not in the log yet: it ends with it)
 }
 
 interface Tool {
@@ -413,6 +414,7 @@ export class AntigravityAgent extends EventEmitter<{ event: [AgentEvent] }> {
       }
       const code = await exited;
       await look(); // (what was written last)
+      this.endWaiting(state);
       if (this.stopped) reason = 'stopped';
       else if (!stats) { // (no result: an error, or a stream this file does not read)
         reason = 'error';
@@ -443,6 +445,11 @@ export class AntigravityAgent extends EventEmitter<{ event: [AgentEvent] }> {
   endGen(state: TurnState, key: string, gen: Gen): void {
     state.gens.delete(key);
     this.emitAs(gen.agentId, { type: 'assistant_end', id: gen.id, text: this.approve ? splitAsk(gen.text).text : gen.text, thinking: gen.thinking, hasActions: false }); // (its questions: the questionnaire's card)
+  }
+
+  /** The answers that waited for their reasoning: it did not come (the model did not think). */
+  endWaiting(state: TurnState): void {
+    for (const [key, gen] of state.gens) if (gen.done) this.endGen(state, key, gen);
   }
 
   /** One line of agy's stream. Its end (the result) gives the reason and the numbers of the turn. */
@@ -508,6 +515,7 @@ export class AntigravityAgent extends EventEmitter<{ event: [AgentEvent] }> {
       let t = state.tools.get(key);
       if (!t) {
         this.showThinking(state, conversation, num(p.step_index), null); // (the reasoning that led to it, first)
+        if (conversation === state.main) this.endWaiting(state);
         const { tool, args } = toolView(str(p.tool_name) || str(info.name), info.parameters, this.cwd, this.attachDir);
         t = { id: nextId++, agentId, done: false };
         state.tools.set(key, t);
@@ -525,6 +533,8 @@ export class AntigravityAgent extends EventEmitter<{ event: [AgentEvent] }> {
     if (type !== 'agent_response' && !p.text_delta && !p.thinking_delta) return; // (the user's message, checkpoints)
     let gen = state.gens.get(key);
     if (!gen) {
+      this.showThinking(state, conversation, num(p.step_index), null);
+      if (conversation === state.main) this.endWaiting(state);
       gen = { id: nextId++, text: '', thinking: '', agentId };
       state.gens.set(key, gen);
       this.emitAs(agentId, { type: 'assistant_start', id: gen.id });
@@ -542,7 +552,9 @@ export class AntigravityAgent extends EventEmitter<{ event: [AgentEvent] }> {
     }
     if (done) {
       this.showThinking(state, conversation, num(p.step_index), gen);
-      this.endGen(state, key, gen);
+      // (agy often writes its log after the stream: ended now, the answer would have its reasoning under it)
+      if (gen.thinking || conversation !== state.main) this.endGen(state, key, gen);
+      else gen.done = true;
     }
   }
 
@@ -588,9 +600,11 @@ export class AntigravityAgent extends EventEmitter<{ event: [AgentEvent] }> {
     const key = `${conversation}:${num(step.step_index)}`;
     if (!thinking || state.thought.has(key)) return;
     state.thought.add(key);
+    gen ??= state.gens.get(key) ?? null; // (its answer is being written, or waits for it)
     if (gen) {
       gen.thinking += thinking;
       this.emitAs(gen.agentId, { type: 'delta', id: gen.id, kind: 'thinking', text: thinking, summary: true });
+      if (gen.done) this.endGen(state, key, gen);
       return;
     }
     const id = nextId++;

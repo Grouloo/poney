@@ -3796,7 +3796,10 @@ function onEvent(ev: SessionEvent) {
         retry.onclick = retryTurn;
         add(row);
       }
-      if (!target) addAnswerActions();
+      if (!target) {
+        if (replaying && ev.reason === 'done') raiseLateThinking();
+        addAnswerActions();
+      }
       // One timing line for the whole answer, not one per tool call.
       if (ev.stats) {
         const meta = div('gen-meta', esc(formatStats(ev.stats) + (ev.reason === 'stopped' ? ' · interrompu' : '')));
@@ -3814,6 +3817,12 @@ function onEvent(ev: SessionEvent) {
 
 /** The Markdown of each answer drawn: what its copy and save buttons take. */
 const answerText = new WeakMap<HTMLElement, string>();
+/** Conversations saved when Antigravity's reasoning could come after its answer: put back before it. */
+function raiseLateThinking() {
+  const answer = [...pane.transcript.querySelectorAll<HTMLElement>(':scope > .msg')].at(-1);
+  if (!answer?.classList.contains('assistant')) return;
+  for (let n = answer.nextElementSibling; n?.matches('.step.thinking'); n = answer.nextElementSibling) answer.before(n);
+}
 /** Under the turn's last answer: copy it, save it in a file. */
 function addAnswerActions() {
   const t = pane.transcript;
