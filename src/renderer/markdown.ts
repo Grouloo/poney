@@ -20,6 +20,15 @@ export function tex(src: string, displayMode: boolean): string {
 
 // Answers: a single line break is a line break (models write that way).
 const answers = new Marked({ gfm: true, breaks: true });
+// (a quote carries what it is written from, without its ">", to be copied)
+answers.use({
+  extensions: [{
+    name: 'blockquote',
+    renderer({ text, tokens }) {
+      return `<blockquote data-md="${esc(String(text).replace(/&lt;/g, '<').trim())}">\n${this.parser.parse(tokens ?? [])}</blockquote>\n`;
+    },
+  }],
+});
 const documents = new Marked({ gfm: true, breaks: false });
 
 /**
@@ -92,9 +101,9 @@ export function renderMarkdown(src: unknown, { forAnswer = true, firstLine }: { 
   const code: string[] = [];
   const math: string[] = [];
   const keepCode = (m: string) => `\u0000C${code.push(m) - 1}\u0000`;
-  const mathBreaks: number[] = []; // (the line breaks each formula takes out of the text)
-  const keepMath = (html: string, written = '') => {
-    mathBreaks.push(written.replace(/\u0000C(\d+)\u0000/g, (_, i: string) => code[+i]).split('\n').length - 1);
+  const mathSource: string[] = []; // (each formula as written)
+  const keepMath = (html: string, written: string) => {
+    mathSource.push(written.replace(/\u0000C(\d+)\u0000/g, (_, i: string) => code[+i]));
     return `MATHPH${math.push(html) - 1}X`;
   };
   const s = String(src ?? '')
@@ -104,7 +113,7 @@ export function renderMarkdown(src: unknown, { forAnswer = true, firstLine }: { 
     .replace(/\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]/g, (all: string, a: string | undefined, b: string) => keepMath(`<span class="math">${tex(a ?? b, true)}</span>`, all))
     .replace(/\\\(([\s\S]+?)\\\)/g, (all: string, m: string) => keepMath(tex(m, false), all))
     // Inline $…$: no space just inside the dollars, no digit right after (so "$5 and $10" stays text).
-    .replace(/(^|[^\\$\w])\$(?=\S)([^$\n]*?\S)\$(?![\d$])/g, (_, pre: string, m: string) => pre + keepMath(tex(m, false)))
+    .replace(/(^|[^\\$\w])\$(?=\S)([^$\n]*?\S)\$(?![\d$])/g, (_, pre: string, m: string) => pre + keepMath(tex(m, false), `$${m}$`))
     // In an answer, no raw HTML at all (outside code): "<div>" is text, and never opens an HTML block.
     .replace(/</g, (lt) => (forAnswer ? '&lt;' : lt))
     .replace(/\u0000C(\d+)\u0000/g, (_, i: string) => code[+i]);
@@ -113,12 +122,13 @@ export function renderMarkdown(src: unknown, { forAnswer = true, firstLine }: { 
   else {
     const lineOf = [firstLine];
     for (const row of s.split('\n')) {
-      const taken = [...row.matchAll(/MATHPH(\d+)X/g)].reduce((n, m) => n + (mathBreaks[+m[1]] ?? 0), 0);
+      const taken = [...row.matchAll(/MATHPH(\d+)X/g)].reduce((n, m) => n + (mathSource[+m[1]] ?? '').split('\n').length - 1, 0);
       lineOf.push(lineOf[lineOf.length - 1] + 1 + taken);
     }
     html = withLines(s, lineOf);
   }
   return html
+    .replace(/ data-md="[^"]*"/g, (attr) => attr.replace(/MATHPH(\d+)X/g, (_, i: string) => esc(mathSource[+i])))
     .replace(/<p( data-lines="[^"]*")?>MATHPH(\d+)X<\/p>/g, (_, lines: string | undefined, i: string) => (lines ? math[+i].replace(/^<\w+/, `$&${lines}`) : math[+i])) // a formula alone (block)
     .replace(/MATHPH(\d+)X/g, (_, i: string) => math[+i]);
 }

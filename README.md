@@ -105,7 +105,8 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
   scrolls, and opens the file there on a click. A file outside the project is shown read-only, marked "hors du projet". While an answer is
   written, a link is shown only once whole: the text does not jump when it becomes one.
 - **Copy or save an answer**: under the last answer of each turn, one button copies its Markdown, another saves it
-  as a `.md` file (Downloads by default, named after the conversation).
+  as a `.md` file (Downloads by default, named after the conversation). Pointing at a quote shows a button that copies
+  its content (its Markdown, without the ">").
 - **Search a selection on Google**: right click on selected text (in the conversation, the panel or the input), "Rechercher … sur Google" opens the search in the browser.
 - **Notifications** when a conversation finishes, fails or asks for something: from the system when Poney is not in
   front, a tooltip in the window when the conversation is in the background.

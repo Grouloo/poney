@@ -16,9 +16,17 @@ test('markdown: a pipe without separator row is not a table', () => {
 test('markdown: italics, quotes, numbered and nested lists, line breaks, links', () => {
   const html = markdown('Un *italique* et _aussi_, du **gras**.\n\n> une citation\n> sur deux lignes\n\n1. premier\n2. second\n   - imbriqué\n3. troisième\n\nLigne une\nligne deux, [lien](https://ex.org)');
   assert.match(html, /<em>italique<\/em> et <em>aussi<\/em>, du <strong>gras<\/strong>/);
-  assert.match(html, /<blockquote>\n<p>une citation<br>sur deux lignes<\/p>\n<\/blockquote>/);
+  assert.match(html, /<blockquote data-md="une citation\nsur deux lignes">\n<p>une citation<br>sur deux lignes<\/p>\n<\/blockquote>/);
   assert.match(html, /<ol>\n<li>premier<\/li>\n<li>second<ul>\n<li>imbriqué<\/li>\n<\/ul>\n<\/li>\n<li>troisième<\/li>\n<\/ol>/);
   assert.match(html, /<p>Ligne une<br>ligne deux, <a href="https:\/\/ex\.org">lien<\/a><\/p>/);
+});
+
+test('markdown: a quote carries its own Markdown, to be copied', () => {
+  const copied = (src: string) => /<blockquote data-md="([^"]*)"/.exec(markdown(src))?.[1];
+  assert.equal(copied('Avant\n\n> Bonjour **Léa**,\n>\n> - un\n> - deux\n\nAprès'), 'Bonjour **Léa**,\n\n- un\n- deux');
+  assert.equal(copied('> dehors\n>\n> > dedans'), 'dehors\n\n&gt; dedans');
+  assert.equal(copied('> $x < y$ et \\(z\\), "a" <b> `<i>`'), '$x &lt; y$ et \\(z\\), &quot;a&quot; &lt;b&gt; `&lt;i&gt;`');
+  assert.match(markdown('> $$x^2$$'), /<blockquote data-md="\$\$x\^2\$\$">\n<span class="math">/);
 });
 
 test('markdown: inline and display LaTeX', () => {

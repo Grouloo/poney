@@ -3887,6 +3887,40 @@ function addAnswerActions() {
   last.after(row);
 }
 
+// A quote of a message, pointed at: one button, put in it, copies its content.
+const quoteCopy = document.createElement('button');
+quoteCopy.type = 'button';
+quoteCopy.className = 'ghost copy-quote';
+let quoteCopied = 0; // (the timer of its check mark)
+function resetQuoteCopy() {
+  clearTimeout(quoteCopied);
+  quoteCopy.innerHTML = menuIconSvg('copy');
+  quoteCopy.title = 'Copier la citation';
+  quoteCopy.setAttribute('aria-label', quoteCopy.title);
+}
+resetQuoteCopy();
+document.addEventListener('mouseover', (e) => {
+  let quote = e.target instanceof Element ? e.target.closest<HTMLElement>('.bubble blockquote') : null;
+  for (let q = quote; q; q = q.parentElement?.closest<HTMLElement>('.bubble blockquote') ?? null) quote = q; // (a quote in a quote: the whole)
+  if (quote === quoteCopy.parentElement) return;
+  quoteCopy.remove();
+  resetQuoteCopy();
+  if (!quote) return;
+  quote.classList.add('copyable');
+  quote.append(quoteCopy);
+});
+quoteCopy.onclick = (e) => {
+  e.stopPropagation();
+  const quote = quoteCopy.parentElement;
+  if (!quote) return;
+  void window.api.copyText(quote.dataset.md ?? quote.textContent ?? '').then(() => {
+    clearTimeout(quoteCopied);
+    quoteCopy.innerHTML = menuIconSvg('check');
+    quoteCopy.title = 'Copiée';
+    quoteCopied = window.setTimeout(resetQuoteCopy, 1500);
+  }, (err: unknown) => { $('status').textContent = `Copie impossible : ${String(err)}`; });
+};
+
 function onApproval(req: SessionApproval) {
   const card = cards.get(req.id);
   if (!card) return;

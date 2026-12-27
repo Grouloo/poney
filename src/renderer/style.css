@@ -181,7 +181,7 @@ body:has(dialog[open]) .topbar { -webkit-app-region: no-drag; }
 }
 .msg.assistant .bubble { padding: 2px 2px; }
 .bubble p { margin: 0 0 8px; }
-.bubble p:last-child { margin-bottom: 0; }
+.bubble p:last-child, .bubble p:has(+ .copy-quote) { margin-bottom: 0; }
 .bubble pre, .card pre {
   background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
   padding: 10px 12px; overflow-x: auto; font: 13.5px/1.5 var(--mono); margin: 8px 0; white-space: pre;
@@ -194,6 +194,10 @@ body:has(dialog[open]) .topbar { -webkit-app-region: no-drag; }
 .bubble li > ul, .bubble li > ol { margin: 2px 0; }
 .bubble blockquote { margin: 4px 0 10px; padding: 2px 12px; border-left: 3px solid var(--border); color: var(--muted); }
 .bubble blockquote p { margin: 0 0 4px; }
+.bubble blockquote.copyable { position: relative; }
+.copy-quote { position: absolute; top: 0; right: 0; width: 28px; height: 26px; padding: 0; display: grid; place-items: center; color: var(--muted); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; }
+.copy-quote:hover { color: var(--text); }
+.copy-quote .ctx-svg { display: block; width: 15px; height: 15px; }
 .bubble h4, .bubble h5, .bubble h6 { font-size: 15px; margin: 10px 0 4px; }
 .bubble hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
 .bubble a { color: var(--accent); text-decoration: none; }
