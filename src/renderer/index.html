@@ -18,7 +18,7 @@
   </div>
   <header class="topbar">
     <div class="bar-side">
-    <button id="sidebarBtn" class="ghost icon"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4.2h11M2.5 8h11M2.5 11.8h11"/></svg></button>
+    <button id="sidebarBtn" class="ghost icon" type="button" aria-pressed="true"><svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2.2"/><path d="M5.8 2.8v10.4"/></svg></button>
     <button id="textModeBtn" class="ghost icon text-mode-btn" type="button" aria-pressed="false"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M8 1.6 12.3 6.2 10.4 11.4H5.6L3.7 6.2Z"/><path d="M8 1.6v5"/><circle cx="8" cy="7.6" r="1"/><path d="M5.6 13.9h4.8"/></svg></button>
     <div class="brand">Poney</div>
     </div>
@@ -26,7 +26,7 @@
     <div id="splitHeads" class="split-heads"></div>
     <div class="bar-side right">
     <button id="convSettingsBtn" class="ghost with-icon" title="Étapes et prompt système de cette conversation"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2 4.5h6.5M12 4.5h2M2 11.5h2M7.5 11.5H14"/><circle cx="10.2" cy="4.5" r="1.7"/><circle cx="5.8" cy="11.5" r="1.7"/></svg><span class="btn-label">Paramètres de la conversation</span><span id="convBadge" class="badge hidden">modifiés</span></button>
-    <button id="browserBtn" class="ghost icon" type="button" aria-pressed="false"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><ellipse cx="8" cy="8" rx="2.6" ry="6"/><path d="M2.3 6h11.4M2.3 10h11.4"/></svg></button>
+    <button id="panelBtn" class="ghost icon" type="button" aria-pressed="false"><svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2.2"/><path d="M10.2 2.8v10.4"/></svg></button>
     <button id="settingsBtn" class="ghost icon" title="Réglages"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-2.8 1.17V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-2.8-1.17l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 3.09 14H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.17-2.8l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 2.8 1.17l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 20.91 10H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
     </div>
   </header>
@@ -188,7 +188,6 @@
       <button id="viewerOpen" class="ghost with-icon" title="Ouvrir avec l’application par défaut">Ouvrir</button>
       <button id="viewerOpenWith" class="ghost icon open-with hidden" title="Ouvrir avec une autre application"></button>
       <button id="viewerReveal" class="ghost with-icon"></button>
-      <button id="viewerClose" class="ghost icon" title="Fermer">✕</button>
     </div>
     <div id="viewerBody" class="viewer-body"></div>
     <div id="viewerPdf" class="viewer-body viewer-pdf"></div>
@@ -199,7 +198,6 @@
       <span id="agentPanelTitle" class="agent-title"></span>
       <span id="agentPanelGauge" class="gauge hidden"><span class="gauge-bar"><span class="gauge-fill"></span><span class="gauge-mark"></span></span><span class="gauge-text"></span></span>
       <span id="agentPanelInfo" class="tag"></span>
-      <button id="agentPanelClose" class="ghost icon" title="Fermer">✕</button>
     </div>
     <div id="agentPanelBody" class="viewer-body agent-panel-body"></div>
   </section>
@@ -209,7 +207,6 @@
       <span id="diffPanelSide" class="agent-chip"></span>
       <span id="diffPanelPath" class="agent-title"></span>
       <span id="diffPanelInfo" class="tag"></span>
-      <button id="diffPanelClose" class="ghost icon" title="Fermer">✕</button>
     </div>
     <div id="diffPanelBody" class="viewer-body live-panel-body"></div>
   </section>
@@ -222,7 +219,6 @@
       <button id="browserReload" class="ghost icon" type="button" data-tip="Recharger">↻</button>
       <form id="browserForm" class="browser-form"><input id="browserUrl" type="text" spellcheck="false" autocomplete="off" placeholder="Adresse, fichier du projet ou recherche"></form>
       <button id="browserExternal" class="ghost icon" type="button" data-tip="Ouvrir dans le navigateur du système"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2.5h4.5V7M13.5 2.5 7.5 8.5M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3"/></svg></button>
-      <button id="browserClose" class="ghost icon" type="button" title="Fermer">✕</button>
     </div>
     <div id="browserProgress" class="browser-progress"></div>
     <div id="browserBody" class="viewer-body browser-body"><div class="browser-empty">Tapez une adresse, ou demandez à Claude de tester une page : il la pilote ici.<br>Sélectionnez un texte pour le citer dans votre message.</div><div id="browserError" class="browser-error" hidden><p class="browser-error-title"></p><p class="browser-error-detail"></p><button id="browserRetry" class="btn">Réessayer</button></div></div>
@@ -232,7 +228,6 @@
       <span id="livePanelTool" class="agent-chip"></span>
       <span id="livePanelPath" class="agent-title"></span>
       <span id="livePanelInfo" class="tag"></span>
-      <button id="livePanelClose" class="ghost icon" title="Fermer">✕</button>
     </div>
     <div id="livePanelBody" class="viewer-body live-panel-body"></div>
   </section>

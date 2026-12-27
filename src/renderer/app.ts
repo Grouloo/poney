@@ -1493,7 +1493,6 @@ function closeAgentPanel() {
   $('agentPanelBody').replaceChildren();
   document.querySelectorAll<HTMLElement>('.card.subagent.shown, .plan-list li.shown').forEach((c) => c.classList.remove('shown'));
 }
-$<HTMLButtonElement>('agentPanelClose').onclick = closeAgentPanel;
 
 // ---------- the conversation's memory (notes kept with <remember>) ----------
 let memoryNotes: string[] = [];
@@ -3049,7 +3048,6 @@ function closeLivePanel() {
   $('livePanel').classList.add('hidden');
   $('livePanelBody').replaceChildren();
 }
-$<HTMLButtonElement>('livePanelClose').onclick = closeLivePanel;
 
 // ---------- the browser panel: each project's web pages, in the same tabs as its files ----------
 // The harness of a conversation drives one of its project's tabs (its own, or the one the user shows it).
@@ -3211,9 +3209,6 @@ function renderBrowserHead() {
     error.querySelector('.browser-error-detail')!.textContent = `${failed.url.replace(/\/$/, '')} · ${failed.name}`;
   }
   for (const t of pageTabs) t.page?.classList.toggle('current', t.page === page);
-  const btn = $<HTMLButtonElement>('browserBtn');
-  btn.setAttribute('aria-pressed', String(browserShown()));
-  btn.dataset.tip = `${browserShown() ? 'Fermer' : 'Ouvrir'} le navigateur (${shortcutText(SHORTCUTS.showBrowser)})`;
 }
 
 /** The folder whose tabs a new page joins: the project looked at. */
@@ -3304,8 +3299,6 @@ function loadInPage(page: Webview, input: string) {
   else page.setAttribute('src', url);
 }
 
-$<HTMLButtonElement>('browserBtn').onclick = () => (browserShown() ? closeBrowser() : openBrowser());
-$<HTMLButtonElement>('browserClose').onclick = () => closeBrowser();
 $<HTMLButtonElement>('browserBack').onclick = () => currentPage()?.goBack();
 $<HTMLButtonElement>('browserForward').onclick = () => currentPage()?.goForward();
 $<HTMLButtonElement>('browserReload').onclick = () => {
@@ -4078,12 +4071,13 @@ const SHORTCUTS: Record<string, Shortcut> = {
   showFiles: { keys: ['f'], shift: true },
   showGit: { keys: ['g'], shift: true },
   showScripts: { keys: ['x'], shift: true },
-  showBrowser: { keys: ['b'], shift: true },
+  togglePanel: { keys: ['b'], shift: true },
   toggleSidebar: { keys: ['s'], shift: true },
 };
 const shortcutText = ({ keys: [k], shift }: Shortcut) => MAC ? `${shift ? '⇧' : ''}⌘${k.toUpperCase()}` : `Ctrl+${shift ? 'Maj+' : ''}${k.toUpperCase()}`;
 $<HTMLButtonElement>('projectSettingsBtn').dataset.tip = `Paramètres des projets (${shortcutText(SHORTCUTS.projectSettings)})`;
-$<HTMLButtonElement>('sidebarBtn').dataset.tip = `Afficher / masquer les barres latérales (${shortcutText(SHORTCUTS.toggleSidebar)})`;
+$<HTMLButtonElement>('sidebarBtn').dataset.tip = `Afficher / masquer la barre latérale (${shortcutText(SHORTCUTS.toggleSidebar)})`;
+$<HTMLButtonElement>('panelBtn').dataset.tip = `Afficher / masquer le panneau latéral (${shortcutText(SHORTCUTS.togglePanel)})`;
 
 /** The conversations of a project (all of them for 'Tous') that have answers to read or just finished. */
 const toRead = (key: string) => lastConversations.filter((c) => (key === ALL || projectOf(c) === key) && (c.unread || c.finished));
@@ -4100,7 +4094,7 @@ const projectActions: Record<string, (key: string) => unknown> = {
   showFiles: () => showSection('files'),
   showGit: () => showSection('git'),
   showScripts: () => showSection('scripts'),
-  showBrowser: () => (browserShown() ? closeBrowser() : openBrowser()),
+  togglePanel: () => togglePanel(),
   toggleSidebar: () => document.body.classList.toggle('no-sidebar'),
 };
 
@@ -4561,6 +4555,7 @@ let replaying = false;
 const currentConversation = () => settings.active?.session ?? null;
 
 $<HTMLButtonElement>('sidebarBtn').onclick = () => projectActions.toggleSidebar(projectFilter);
+new MutationObserver(() => $('sidebarBtn').setAttribute('aria-pressed', String(!document.body.classList.contains('no-sidebar')))).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 // The conversations and the files, as a deck of two cards (the one in front: remembered).
 let filesInFront = false;
 try { filesInFront = localStorage.getItem('deckFront') === 'files'; } catch {}
@@ -5689,8 +5684,30 @@ const watchPanels = new MutationObserver(() => {
     requestAnimationFrame(() => { for (const el of SIDE_PANELS) el.classList.remove('placing'); });
   }
   panelsOpen = open;
+  $('panelBtn').setAttribute('aria-pressed', String(open));
   panelTarget = null;
 });
+// The top bar's button is the only way to close or open the panel itself: it comes back on what it showed.
+const lastTab = new Map<string, Tab>(); // project folder -> the tab shown last, of any kind
+let closedAgent: { key: string | null; id: number } | null = null; // (the sub-agent it was closed on)
+function togglePanel() {
+  if (inTextMode()) return; // (no panel there)
+  if (SIDE_PANELS.some((el) => !el.classList.contains('hidden'))) {
+    const agent = panelAgent;
+    closeViewer();
+    if (shownFile()) return; // (a file being edited stays: the user said so)
+    closedAgent = agent === null ? null : { key: sessionOf(panelPane ?? focused), id: agent };
+    closeAgentPanel();
+    if (liveBubble) closeLivePanel();
+    return closeBrowser();
+  }
+  if (closedAgent && closedAgent.key === sessionOf(focused) && agentViews.has(closedAgent.id)) return openAgentPanel(closedAgent.id);
+  const tabs = visibleTabs();
+  const last = [panelDir(), ...tabs.map((t) => t.dir)].map((dir) => lastTab.get(dir)).find((t) => t && tabs.includes(t)) ?? tabs[0];
+  if (last) void showTab(last);
+  else openBrowser(); // (nothing yet: a blank page, whose address bar opens files too)
+}
+$<HTMLButtonElement>('panelBtn').onclick = togglePanel;
 /** A side panel opening (or open) over this pane. */
 function panelOver(p: Pane) {
   if (!split) return;
@@ -6579,7 +6596,6 @@ function closeDiffPanel() {
   $('diffPanel').classList.add('hidden');
   markShownDiff();
 }
-$<HTMLButtonElement>('diffPanelClose').onclick = closeDiffPanel;
 
 function openDiff(file: GitFile, staged: boolean, { tab = false } = {}) {
   const dir = viewDir();
@@ -6787,12 +6803,14 @@ function visibleTabs(): Tab[] {
 }
 const pageName = (t: PageTab) => (isBlank(t) ? 'Nouvel onglet' : t.title || bareUrl(t.url));
 const DIFF_ICON = '<svg class="file-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7M4.5 6h7M4.5 13h7"/></svg>'; // (+ over −)
-const PAGE_ICON = $('browserBtn').querySelector('svg')!.outerHTML.replace('<svg', '<svg class="file-icon"');
+const PAGE_ICON = '<svg class="file-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><ellipse cx="8" cy="8" rx="2.6" ry="6"/><path d="M2.3 6h11.4M2.3 10h11.4"/></svg>';
 
 function renderTabs() {
   const bars = [$('viewerTabs'), $('diffTabs'), $('browserTabs')];
   if (bars.some((b) => b.querySelector('.rename-file'))) return; // (a name being typed: drawn again after)
   dropPdfs();
+  const shown = shownTab();
+  if (shown) lastTab.set(shown.dir, shown);
   const tabs = visibleTabs();
   const several = new Set(tabs.map((t) => t.dir)).size > 1;
   const file = shownFile();
@@ -7362,7 +7380,6 @@ function showDocument(body: HTMLElement, f: ViewedFile & { kind: 'text' }) {
   });
 }
 
-$<HTMLButtonElement>('viewerClose').onclick = closeViewer;
 $<HTMLButtonElement>('viewerReload').onclick = () => openPath && openFile(openPath, { keepScroll: true });
 $<HTMLButtonElement>('viewerOpen').onclick = () => openPath && inPane(viewerPane ?? focused, () => window.api.openFileExternal(openPath!));
 

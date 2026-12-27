@@ -1645,7 +1645,7 @@ input[type="checkbox"].switch:focus-visible { outline: 2px solid var(--accent); 
 .peek-more { padding-top: 0; }
 
 /* ---------- the text mode: a local model writes in the text; the files panel stays beside it ---------- */
-body.text-mode #chats, body.text-mode .layout > .viewer, body.text-mode #dropZone, body.text-mode #convHead, body.text-mode #splitHeads, body.text-mode #convSettingsBtn,
+body.text-mode #chats, body.text-mode .layout > .viewer, body.text-mode #dropZone, body.text-mode #convHead, body.text-mode #splitHeads, body.text-mode #convSettingsBtn, body.text-mode #panelBtn,
 body.text-mode #sidebar, body.text-mode .deck-tab, body.text-mode #filesBar .deck-swap { display: none; }
 body.text-mode .text-mode-btn { color: var(--accent); }
 body.text-mode #filesBar { z-index: 2; transform: none; filter: none; background: var(--side), color-mix(in srgb, var(--sheet-solid) 68%, transparent); }
@@ -1706,4 +1706,4 @@ body.text-mode .bar-side.right { grid-column: 3; }
 .browser-error[hidden] { display: none; }
 .browser-error-title { margin: 0; font-size: 15px; color: var(--text); }
 .browser-error-detail { margin: 0 0 10px; font-size: 12px; color: var(--muted); font-family: var(--mono, ui-monospace, monospace); word-break: break-all; }
-#browserBtn[aria-pressed="true"] { color: var(--accent-2); }
+#sidebarBtn[aria-pressed="true"], #panelBtn[aria-pressed="true"] { color: var(--accent); }

@@ -134,6 +134,8 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
   Right click: a new file, a new folder, the folder in the Finder.
 - **Side panel's width**: its left edge drags to widen or narrow it (the conversation keeps its minimum width; a
   double click goes back to the default); the width is kept for every panel. In a split view the panel covers a pane.
+  The button at the top right (⇧⌘B), blue while it is open, closes it and opens it again on what it showed; the one at
+  the top left (⇧⌘S) does the same for the sidebar.
 - **Tabs, per project**: the side panel's bar holds the project's files, its Git diffs and its web pages. A click on a
   file (or a diff) replaces the last one shown, a middle click (or a link) opens it in a tab of its own, "＋" opens a
   web page. The panel stays as it is from one conversation of the project to another, and each project finds its own
@@ -157,7 +159,7 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
   `watch`… : it runs until stopped). The lower half lists the processes started, from any project: state, exit code,
   the server's address (opens in Poney's browser panel, ⌥ click in the system's), their output on a click, and a button to stop them (the whole process
   group: SIGTERM, then SIGKILL). They are stopped when Poney quits (`src/scripts.ts`).
-- **Browser panel** (the globe at the top right, or ⇧⌘B): a web browser in the side panel, its tabs per project and
+- **Browser panel** ("＋" in the side panel's tabs): a web browser in the side panel, its tabs per project and
   kept across launches (8 pages awake at once, the others load again when shown). Back, forward, reload, and a button
   for the system's browser. Select a passage of a page: "❝ Citer" puts it in the input
   as a quote, under a link to the page. ⌘F searches the page (↩ next, ⇧↩ previous, Esc closes). Cookies and logins are kept (partition `persist:browser`); sites get no
@@ -219,7 +221,7 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
 
 ### Text mode
 
-The button beside ☰ in the top bar opens a page for writing, with the files panel beside it. A local model (Poney's
+The button beside the sidebar's in the top bar opens a page for writing, with the files panel beside it. A local model (Poney's
 engine, Ollama or an OpenAI-compatible server, never a Claude model) writes in the text: no chat template, no tools,
 no conversation.
 
