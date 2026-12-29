@@ -104,6 +104,8 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
   table row of these lines highlighted ("Code" shows the lines themselves). Hovering such a link shows the passage in a floating bubble (40 lines at most), which stays while hovered,
   scrolls, and opens the file there on a click. A file outside the project is shown read-only, marked "hors du projet". While an answer is
   written, a link is shown only once whole: the text does not jump when it becomes one.
+- **Long conversations** open on their last turns; the ones before are drawn as you scroll up, or when the timeline on the
+  right, a search (⌘F) or a sub-agent needs them. A loading screen shows when it takes a moment.
 - **Copy or save an answer**: under the last answer of each turn, one button copies its Markdown, another saves it
   as a `.md` file (Downloads by default, named after the conversation). Pointing at a quote shows a button that copies
   its content (its Markdown, without the ">").

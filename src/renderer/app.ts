@@ -6,6 +6,7 @@ import { parseQuestions, cleanAnswers } from '../agent/ask.ts';
 import { joinMessage, splitMessage } from '../agent/message-parts.ts';
 import { markdown, esc, holdUnfinishedLink } from './markdown.ts';
 import { blocksAt, documentHtml, proseHtml } from './document.ts';
+import { drawFrom, turnsOf, type PastTurn } from './past-turns.ts';
 import { SwipeDetector } from './swipe.ts';
 import { EMOJIS, ICONS, ICON_COLORS, iconSvg } from './project-icons.ts';
 import { fileIconSvg, folderIconSvg, privateFolderIconSvg } from './file-icons.ts';
@@ -144,6 +145,15 @@ const following = new WeakMap<HTMLElement, boolean>();
 // stays there while the answer is written (it does not follow it). The room shrinks as the answer
 // fills it: once longer than the view, there is none.
 const anchors = new WeakMap<HTMLElement, HTMLElement>(); // (a transcript → its message given room)
+// A conversation is drawn from its end (see drawPast): its events, its turns, the first one in the page, and the first
+// one drawn (those between the two are in `held`, about to be put in the page).
+interface Past { events: AgentEvent[]; turns: PastTurn[]; from: number; drawn: number; held: DocumentFragment; prompts: string[]; agents: Map<number, number> }
+const pasts = new WeakMap<HTMLElement, Past>(); // (by transcript)
+/** What a request says, in a line: its turn's tooltip. */
+function promptLine(text: string) {
+  const { body, skills, files } = splitMessage(text);
+  return body.trim().replace(/\s+/g, ' ').slice(0, 160) || skills.concat(files).join(', ');
+}
 /** The room below the message sent: an empty space after the conversation (`--room`). */
 function fitRoom(t: HTMLElement): number {
   const old = parseFloat(t.style.getPropertyValue('--room')) || 0;
@@ -181,7 +191,7 @@ for (const p of panes) {
   btn.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10m0 0-4-4m4 4 4-4"/></svg>';
   btn.onclick = () => {
     anchors.delete(p.transcript); // (back to the end: the view follows the answer again)
-    p.transcript.scrollTo({ top: p.transcript.scrollHeight, behavior: 'smooth' });
+    scrollSmoothly(p.transcript, () => p.transcript.scrollHeight - p.transcript.clientHeight);
   };
   let queued = false;
   const update = () => {
@@ -207,6 +217,7 @@ for (const p of panes) {
     const mine = !anchors.has(t) || performance.now() - moved < 600;
     following.set(t, gap < 8 && fitRoom(t) === 0 && mine);
     update();
+    if (t.scrollTop < 1.5 * t.clientHeight) drawPastSoon(p);
   }, { passive: true });
   p.transcript.addEventListener('wheel', (e) => { if (e.deltaY < 0) following.set(p.transcript, false); }, { passive: true });
   p.transcript.addEventListener('load', () => {
@@ -222,13 +233,14 @@ for (const p of panes) {
 // On the right of the chat, beside its scrollbar, a timeline of the conversation: one block per turn (the request and
 // its answer), as tall as the answer is long. A click goes to the request, hovering shows its
 // beginning, and the turn being read is lit.
+const turnsDrawn = (t: HTMLElement) => [...t.querySelectorAll<HTMLElement>(':scope > .msg.user')];
 const TURN_MAX_PX = 80; // (the longest answer's block: a short conversation does not take the whole height)
 function makeTimeline(root: HTMLElement, t: HTMLElement) {
   const bar = root.appendChild(div('timeline'));
   bar.setAttribute('aria-label', 'Tours de la conversation');
   let turns: HTMLElement[] = [];
   let sizes: number[] = [];
-  let first: HTMLElement | undefined; // (another first request: another conversation, drawn without transitions)
+  let first: HTMLElement | Past | undefined; // (another conversation, or first request: drawn without transitions)
   const turnOf = (top: number) => {
     let i = 0;
     while (i + 1 < turns.length && turns[i + 1].offsetTop <= top) i++;
@@ -236,7 +248,8 @@ function makeTimeline(root: HTMLElement, t: HTMLElement) {
   };
   const light = () => {
     const at = turnOf(t.scrollTop + t.clientHeight / 3);
-    [...bar.children].forEach((b, i) => b.classList.toggle('current', i === at));
+    const before = pasts.get(t)?.from ?? 0;
+    [...bar.children].forEach((b, i) => b.classList.toggle('current', i === before + at));
   };
   // Heights in pixels, so that they can move: in proportion to the answers, filling the bar at most, the longest at most TURN_MAX_PX.
   const place = () => {
@@ -246,20 +259,28 @@ function makeTimeline(root: HTMLElement, t: HTMLElement) {
     sizes.forEach((size, i) => { (bar.children[i] as HTMLElement).style.flexBasis = `${(size * scale).toFixed(1)}px`; }); // (below 3px, shrunk alike)
   };
   const build = () => {
-    turns = [...t.querySelectorAll<HTMLElement>(':scope > .msg.user')];
-    bar.classList.toggle('hidden', turns.length < 2);
-    const instant = turns[0] !== first;
-    first = turns[0];
+    turns = turnsDrawn(t);
+    const past = pasts.get(t);
+    const before = past?.from ?? 0; // (the turns not drawn yet have their blocks too)
+    const count = before + turns.length;
+    bar.classList.toggle('hidden', count < 2);
+    const start = past ?? turns[0];
+    const instant = start !== first;
+    first = start;
     bar.classList.toggle('instant', instant);
     // (each answer's length: what follows the request up to the next one, its square root so a long answer doesn't crush the others)
-    sizes = turns.map((m) => {
+    // (known from its events, but for the last one drawn from them, which may still grow)
+    const known = past ? past.turns.slice(0, -1).map((x) => x.size) : [];
+    sizes = Array.from({ length: count }, (_, i) => {
+      if (i < known.length) return Math.sqrt(known[i] + 40);
+      const m = turns[i - before];
       let n = 0;
       for (let e = m.nextElementSibling; e && !(e.matches('.msg.user')); e = e.nextElementSibling) n += e.textContent?.length ?? 0;
       return Math.sqrt(n + 40);
     });
-    while (bar.childElementCount > turns.length) bar.lastElementChild!.remove();
+    while (bar.childElementCount > count) bar.lastElementChild!.remove();
     let added = false;
-    while (bar.childElementCount < turns.length) {
+    while (bar.childElementCount < count) {
       const b = bar.appendChild(document.createElement('button'));
       b.type = 'button';
       b.className = 'turn';
@@ -267,13 +288,17 @@ function makeTimeline(root: HTMLElement, t: HTMLElement) {
       b.style.flexBasis = '0px'; // (a new turn grows from nothing)
       b.onclick = () => {
         following.set(t, false);
-        t.scrollTo({ top: turns[[...bar.children].indexOf(b)].offsetTop - parseFloat(getComputedStyle(t).paddingTop) + 4, behavior: calm ? 'auto' : 'smooth' });
+        const at = [...bar.children].indexOf(b) - (pasts.get(t)?.from ?? 0);
+        if (at < 0) return void goToPast(panes.find((p) => p.transcript === t)!, at + pasts.get(t)!.from);
+        const m = turnsDrawn(t).at(at);
+        if (m) scrollSmoothly(t, () => m.offsetTop - parseFloat(getComputedStyle(t).paddingTop) + 4); // (none: the blocks of the conversation just left)
       };
       added = true;
     }
     if (added && !instant) void bar.offsetHeight; // (their height of nothing laid out, for the transition to start from it)
+    past?.prompts.slice(0, before).forEach((prompt, i) => { (bar.children[i] as HTMLElement).dataset.tip = `${i + 1}. ${prompt}`; });
     turns.forEach((m, i) => {
-      (bar.children[i] as HTMLElement).dataset.tip = `${i + 1}. ${m.dataset.prompt ?? m.querySelector('.bubble')?.textContent?.trim().slice(0, 160) ?? ''}`;
+      (bar.children[before + i] as HTMLElement).dataset.tip = `${before + i + 1}. ${m.dataset.prompt ?? m.querySelector('.bubble')?.textContent?.trim().slice(0, 160) ?? ''}`;
     });
     place();
     if (instant) { void bar.offsetHeight; bar.classList.remove('instant'); }
@@ -1474,7 +1499,14 @@ let panelPane: Pane | null = null; // (the pane of the sub-agent shown: action i
 const shownAgent = () => (panelPane === pane ? panelAgent : null);
 const shownAgentTab = () => (panelPane ? agentTabs.find((t) => t.id === panelAgent && t.key === sessionOf(panelPane!)) : undefined);
 /** The pane of a sub-agent's conversation, when it is shown there. */
-const paneOfAgent = (t: AgentTab) => shownPanes().find((p) => sessionOf(p) === t.key && inPane(p, () => agentViews.has(t.id)));
+const paneOfAgent = (t: AgentTab) => shownPanes().find((p) => sessionOf(p) === t.key && inPane(p, () => hasAgent(t.id)));
+/** A sub-agent of the conversation of the pane worked in, its turn drawn or not. */
+const hasAgent = (id: number) => agentViews.has(id) || pastTurnOf(id) !== undefined;
+function pastTurnOf(agent: number) {
+  const past = pasts.get(transcript);
+  const turn = past?.agents.get(agent);
+  return past && turn !== undefined && turn < past.drawn ? turn : undefined;
+}
 
 function renderAgentPanelHead() {
   const card = cards.get(shownAgent() ?? -1);
@@ -1489,6 +1521,11 @@ function renderAgentPanelHead() {
 
 function openAgentPanel(id: number, { beside = false } = {}) {
   const view = agentViews.get(id);
+  const turn = pastTurnOf(id);
+  if (!view && turn !== undefined) { // (in a turn not drawn yet)
+    const p = pane;
+    return void drawPast(p, turn).then((drawn) => { if (drawn) inPane(p, () => openAgentPanel(id, { beside })); });
+  }
   if (!view || !leaveEditor(null)) return; // (a file being edited stays: the user said so)
   const key = sessionOf(pane);
   const before = shownTab();
@@ -1558,6 +1595,7 @@ async function saveMemory(notes: string[]) {
 function clearTranscript() {
   closeQuestionnaire();
   closePanelsOfPane();
+  pasts.delete(transcript);
   agentViews.clear();
   agentContext.clear();
   renderMemory([]);
@@ -1678,7 +1716,7 @@ function addUserMessage(text: string, turnId?: string) {
   if (!target) planBlock = null; // a plan is the plan of one request
   const m = div('msg user');
   const { body, skills, files } = splitMessage(text);
-  m.dataset.prompt = body.trim().replace(/\s+/g, ' ').slice(0, 160) || skills.concat(files).join(', '); // (the turn's tooltip, in the timeline)
+  m.dataset.prompt = promptLine(text); // (the turn's tooltip, in the timeline)
   const bubble = m.appendChild(div('bubble'));
   fillUserBubble(bubble, body);
   if (skills.length || files.length) {
@@ -1871,7 +1909,7 @@ function replayTranscript(events: AgentEvent[]) {
   agentViews.clear();
   agentContext.clear();
   planBlock = null;
-  renderMemory([]); // (same for the memory)
+  renderMemory(events.findLast((e): e is EventOf<'memory'> => e.type === 'memory' && !e.agentId)?.notes ?? []);
   transcript.innerHTML = '';
   dropRoom(transcript);
   chat.classList.remove('fresh');
@@ -1880,15 +1918,158 @@ function replayTranscript(events: AgentEvent[]) {
   if (!events.length) renderWelcome();
   replaying = true;
   try {
-    for (const ev of events) onEvent(ev);
+    const turns = turnsOf(events);
+    const from = drawFrom(turns, turns.length);
+    const agents = new Map<number, number>();
+    let turn = -1;
+    for (const e of events) {
+      if (e.type === 'user_message' && !e.agentId) turn++;
+      if (e.type === 'action_start' && e.tool === 'agent') agents.set(e.id, Math.max(0, turn));
+    }
+    if (turns.length) pasts.set(transcript, { events, turns, from, drawn: from, held: document.createDocumentFragment(), prompts: turns.map((t) => promptLine(t.text)), agents });
+    else pasts.delete(transcript);
+    for (const ev of from ? events.slice(turns[from].start) : events) onEvent(ev);
   } finally {
     replaying = false;
   }
   transcript.scrollTop = transcript.scrollHeight;
+  while (pasts.get(transcript)?.from && transcript.clientHeight && transcript.scrollHeight < 2 * transcript.clientHeight) addPastTurns(); // (short turns: something to scroll)
   // The side panel showed a sub-agent: shown again from the redrawn conversation, or closed.
-  if (agentShown && agentViews.has(agentShown)) openAgentPanel(agentShown);
+  if (agentShown && hasAgent(agentShown)) openAgentPanel(agentShown);
   else if (panelPane === pane) closeAgentPanel();
   renderTabs(); // (its sub-agents')
+}
+
+// ---------- the turns before those drawn ----------
+// A long conversation takes seconds to draw: its last turns are, then the ones before as the
+// user scrolls up to them, or all those needed when they go further back (the timeline, a
+// search, a sub-agent), a few at a time so that the window goes on answering.
+/** Draws the turns just before the first one drawn (pane worked in), out of the page. */
+function drawPastTurns() {
+  const past = pasts.get(transcript);
+  if (!past?.drawn) return;
+  const from = drawFrom(past.turns, past.drawn);
+  const events = past.events.slice(past.turns[from].start, past.turns[past.drawn].start);
+  // (drawn apart, as a conversation of their own: what is under way in the last turn stays as it is)
+  const t = transcript;
+  const now = { bubbles, cards, agentViews, agentContext, planBlock, promptProgress, liveGen, heldNotes, target };
+  const wasReplaying = replaying;
+  const old = { bubbles: new Map<number, Bubble>(), cards: new Map<number, HTMLElement>(), agentViews: new Map<number, HTMLElement>(), agentContext: new Map<number, ContextStats>() };
+  const box = div('');
+  transcript = box;
+  ({ bubbles, cards, agentViews, agentContext } = old);
+  planBlock = null;
+  heldNotes = [];
+  target = null;
+  replaying = true;
+  try {
+    for (const ev of events) if (ev.type !== 'memory') onEvent(ev);
+    addHeldNotes();
+  } finally {
+    transcript = t;
+    ({ bubbles, cards, agentViews, agentContext, planBlock, promptProgress, liveGen, heldNotes, target } = now);
+    replaying = wasReplaying;
+    past.drawn = from;
+  }
+  const merge = <T>(into: Map<number, T>, more: Map<number, T>) => { for (const [id, x] of more) if (!into.has(id)) into.set(id, x); };
+  merge(bubbles, old.bubbles);
+  merge(cards, old.cards);
+  merge(agentViews, old.agentViews);
+  merge(agentContext, old.agentContext);
+  // (long over, whatever their events say)
+  for (const el of box.querySelectorAll('.retry-row')) el.remove();
+  for (const el of box.querySelectorAll('.step.running:not(.subagent)')) el.classList.remove('running');
+  for (const el of box.querySelectorAll('.plan-list li.running')) el.classList.replace('running', 'pending');
+  for (const el of box.querySelectorAll('.bubble.cursor')) el.classList.remove('cursor');
+  // (an old answer is laid out once near the view: until then its height is a guess, from its text)
+  for (const el of box.querySelectorAll<HTMLElement>(':scope > .msg.assistant')) {
+    el.classList.add('past');
+    el.style.containIntrinsicHeight = `auto ${Math.round(40 + (answerText.get(el)?.length ?? 0) * 0.35)}px`;
+  }
+  past.held.prepend(...box.childNodes);
+}
+/** Puts the turns drawn above those in the page: the view does not move. */
+function placePast(t: HTMLElement) {
+  const past = pasts.get(t);
+  if (!past || past.from === past.drawn) return;
+  const below = t.scrollHeight - t.scrollTop;
+  t.prepend(past.held);
+  past.from = past.drawn;
+  t.scrollTop = t.scrollHeight - below;
+}
+function addPastTurns() {
+  drawPastTurns();
+  placePast(transcript);
+}
+
+const drawingSoon = new WeakSet<Pane>();
+/** Scrolled near the first turn drawn: the ones before it. */
+function drawPastSoon(p: Pane) {
+  if (drawingSoon.has(p) || !pasts.get(p.transcript)?.from) return;
+  drawingSoon.add(p);
+  requestAnimationFrame(() => {
+    drawingSoon.delete(p);
+    if (p.transcript.scrollTop < 1.5 * p.transcript.clientHeight) inPane(p, addPastTurns);
+  });
+}
+
+/** The turns from this one on: drawn a few at a time, put in the page at once (each addition lays it out again). False: another conversation is shown meanwhile. */
+async function drawPast(p: Pane, to: number): Promise<boolean> {
+  const past = pasts.get(p.transcript);
+  if (!past) return false;
+  while (past.drawn > to) {
+    inPane(p, drawPastTurns);
+    await new Promise((r) => setTimeout(r)); // (the window answers in between)
+    if (pasts.get(p.transcript) !== past) return false;
+  }
+  placePast(p.transcript);
+  return true;
+}
+
+const loads = new WeakMap<Pane, number>();
+/** Something long before a conversation can be read: a loading screen in its place, if it lasts. */
+async function whileLoading<T>(p: Pane, work: () => Promise<T>): Promise<T> {
+  loads.set(p, (loads.get(p) ?? 0) + 1);
+  p.root.classList.add('loading');
+  p.root.setAttribute('aria-busy', 'true');
+  try {
+    return await work();
+  } finally {
+    const left = loads.get(p)! - 1;
+    loads.set(p, left);
+    p.root.classList.toggle('loading', left > 0);
+    if (!left) p.root.removeAttribute('aria-busy');
+  }
+}
+for (const p of panes) p.root.appendChild(div('conv-loading', '<span class="conv-spinner"></span><span>Chargement de la conversation…</span>'));
+
+/** Goes to a turn not drawn yet; `offset`: how far below its request. */
+async function goToPast(p: Pane, turn: number, offset = 4 - parseFloat(getComputedStyle(p.transcript).paddingTop)) {
+  await whileLoading(p, async () => {
+    if (!(await drawPast(p, turn))) return;
+    const t = p.transcript;
+    const m = turnsDrawn(t)[turn - pasts.get(t)!.from];
+    // (again once what is around it has its true height)
+    for (let i = 0; i < 3; i++) {
+      t.scrollTop = m.offsetTop + offset;
+      await new Promise((r) => setTimeout(r, 30));
+    }
+  });
+}
+/** A smooth scroll, corrected at its end: the old answers passed on the way take their true height. */
+function scrollSmoothly(t: HTMLElement, top: () => number) {
+  const stop = new AbortController();
+  for (const type of ['wheel', 'pointerdown', 'keydown']) t.addEventListener(type, () => stop.abort(), { passive: true, signal: stop.signal });
+  t.addEventListener('scrollend', () => {
+    stop.abort();
+    const place = (left: number) => {
+      if (Math.abs(t.scrollTop - top()) <= 2) return;
+      t.scrollTop = top();
+      if (left) requestAnimationFrame(() => place(left - 1)); // (what comes into view there too)
+    };
+    place(3);
+  }, { signal: stop.signal });
+  t.scrollTo({ top: top(), behavior: calm ? 'auto' : 'smooth' });
 }
 
 // ---------- the text of the input, kept as the conversation's draft ----------
@@ -2484,6 +2665,9 @@ function openFind() {
   findInput.focus();
   findInput.select();
   runFind(false);
+  // (in a conversation: its turns not drawn yet are, then searched)
+  const p = panes.find((x) => x.transcript === findRoot);
+  if (p && pasts.get(p.transcript)?.from) void drawPast(p, 0).then((all) => { if (all && findRoot === p.transcript) runFind(false); });
 }
 function closeFind() {
   findBar.classList.add('hidden');
@@ -3851,13 +4035,13 @@ function onEvent(ev: SessionEvent) {
 const answerText = new WeakMap<HTMLElement, string>();
 /** Conversations saved when Antigravity's reasoning could come after its answer: put back before it. */
 function raiseLateThinking() {
-  const answer = [...pane.transcript.querySelectorAll<HTMLElement>(':scope > .msg')].at(-1);
+  const answer = [...transcript.querySelectorAll<HTMLElement>(':scope > .msg')].at(-1);
   if (!answer?.classList.contains('assistant')) return;
   for (let n = answer.nextElementSibling; n?.matches('.step.thinking'); n = answer.nextElementSibling) answer.before(n);
 }
 /** Under the turn's last answer: copy it, save it in a file. */
 function addAnswerActions() {
-  const t = pane.transcript;
+  const t = transcript;
   const answers = [...t.querySelectorAll<HTMLElement>(':scope > .msg')];
   const last = answers.at(-1);
   const text = last?.classList.contains('assistant') ? answerText.get(last) : undefined;
@@ -5284,12 +5468,15 @@ function startRename(li: HTMLElement, c: ConversationSummary, span = li.querySel
 }
 
 // Reading position of each conversation ('bottom': it follows what is being written).
-const scrollPos = new Map<string, number | 'bottom'>();
+// (its turn, and how far below its request: the turns before may not be drawn when it comes back)
+const scrollPos = new Map<string, { turn: number; offset: number } | 'bottom'>();
 function rememberScroll() {
   const key = settings.active?.session;
   if (!key) return;
   const atBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 40;
-  scrollPos.set(key, atBottom ? 'bottom' : transcript.scrollTop);
+  const turns = turnsDrawn(transcript);
+  const at = Math.max(0, turns.findLastIndex((m) => m.offsetTop <= transcript.scrollTop));
+  scrollPos.set(key, atBottom || !turns.length ? 'bottom' : { turn: (pasts.get(transcript)?.from ?? 0) + at, offset: transcript.scrollTop - turns[at].offsetTop });
 }
 
 /** Draws a session as it is now: transcript, answer being written, pending approvals, reading position. */
@@ -5323,7 +5510,12 @@ function showSession(view: SessionView) {
   setInput(view.draft || '');
   fitComposer(); // (its plan may be there or not: the position is that of the page at its final height)
   const pos = scrollPos.get(view.session);
-  transcript.scrollTop = typeof pos === 'number' ? pos : transcript.scrollHeight;
+  transcript.scrollTop = transcript.scrollHeight;
+  if (!pos || pos === 'bottom') return;
+  const from = pasts.get(transcript)?.from ?? 0;
+  if (pos.turn < from) return void goToPast(pane, pos.turn, pos.offset);
+  const m = turnsDrawn(transcript).at(pos.turn - from);
+  if (m) transcript.scrollTop = m.offsetTop + pos.offset;
 }
 
 // Each conversation keeps the sub-agent its side panel showed: it leaves with it, and comes back when it is shown
@@ -5376,6 +5568,9 @@ async function openConversation(id: string) {
   setTextMode(false); // (a conversation chosen: back to it)
   const there = shownPanes().find((p) => sessionOf(p) === id);
   if (there) return void focusPane(there); // (already shown)
+  return whileLoading(focused, () => loadConversation(id));
+}
+async function loadConversation(id: string) {
   if (!leavePanel(everyConversation.find((c) => c.id === id)?.workspace)) return false;
   rememberScroll(); // (the conversation shown goes on in the background)
   await flushDraft();
