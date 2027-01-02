@@ -4338,6 +4338,8 @@ function showQuestionnaire(card: HTMLElement, id: number, questions: Question[])
     else (form.querySelector<HTMLElement>(`.q[data-step="${step}"] input:checked`) ?? form.querySelector<HTMLElement>(`.q[data-step="${step}"] input`))?.focus();
   };
   form.querySelector<HTMLElement>('.q-fold')!.onclick = () => fold(true);
+  // (the whole line of the question folds too, unless text of it is being selected)
+  form.querySelectorAll<HTMLElement>('legend').forEach((l) => { l.onclick = () => { if (!getSelection()?.toString()) fold(true); }; });
   form.querySelector<HTMLElement>('.q-unfold')!.onclick = () => fold(false);
   form.classList.toggle('folded', foldedAsks.has(key));
   form.onkeydown = (e) => {

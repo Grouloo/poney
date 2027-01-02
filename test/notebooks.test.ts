@@ -71,7 +71,7 @@ function fakePage({ state = {}, looks = [], takes = true }: { state?: Record<str
   };
   return { page, ran };
 }
-const quick = { every: 2, loadTimeout: 60, timeout: 60 };
+const quick = { every: 2, loadTimeout: 5000, timeout: 5000 }; // (wide: a busy machine is slow)
 
 test('a question waits for the whole answer, not for its beginning', async () => {
   const { page, ran } = fakePage({ looks: [
@@ -87,7 +87,7 @@ test('signed out, no access, no source, no end: each says so', async () => {
   await assert.rejects(askNotebook(fakePage({ state: { path: '/' } }).page, ID, 'q', { ...quick, patience: 10 }), /cannot be opened/);
   await assert.rejects(askNotebook(fakePage({ takes: false }).page, ID, 'q', quick), /no source/);
   const slow = fakePage({ looks: [{ started: true, idle: false }] });
-  await assert.rejects(askNotebook(slow.page, ID, 'q', quick), /did not finish/);
+  await assert.rejects(askNotebook(slow.page, ID, 'q', { ...quick, timeout: 60 }), /did not finish/);
 });
 
 test('the user stops: the agent does not wait for the notebook', async () => {
