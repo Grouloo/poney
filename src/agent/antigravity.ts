@@ -12,7 +12,7 @@ import readline from 'node:readline';
 import { soberPath, withAttachedPaths } from './attached.ts';
 import { ASK_NOTE, askResult, answersText, cleanAnswers, questionsBody, splitAsk } from './ask.ts';
 import { loadSkills, skillDirs, withSkills, type Skill } from './skills.ts';
-import { SERVER_NAME as BROWSER_SERVER, browserArgs } from '../browser-mcp.ts';
+import { SERVER_NAME as BROWSER_SERVER, poneyTool } from '../browser-mcp.ts';
 import { errorMessage, isRecord, isString, list, num, parseJson, rec, str } from '../unknown.ts';
 import type { AgentEvent, Approve, Checkpoint, Question, QuestionAnswer, Choice, Config, ContextStats, Message, Plan, Steps, TurnStats, ToolArgs } from '../types.ts';
 
@@ -161,11 +161,11 @@ export function toolView(name: string, input: unknown, cwd: string, scratch: str
   if (/^(search_web|web_search)$/.test(n)) return { tool: 'web_search', args: { query: arg(i, 'query') ?? '' } };
   if (/^(read_url_content|fetch|read_url)$/.test(n)) return { tool: 'fetch', args: { url: arg(i, 'url') ?? '' } };
   if (n === 'invoke_subagent') return { tool: 'agent', args: { title: arg(i, 'role', 'typename') || 'Sous-agent', task: arg(i, 'prompt') ?? '' } };
-  // (an MCP tool: Poney's browser panel, through src/browser-bridge.ts)
+  // (an MCP tool: Poney's browser panel or knowledge base, through src/browser-bridge.ts)
   if (n === 'call_mcp_tool' && arg(i, 'servername') === BROWSER_SERVER) {
-    const action = /^browser_(\w+)$/.exec(arg(i, 'toolname') ?? '');
     const a = Object.entries(i).find(([k]) => k.toLowerCase() === 'arguments')?.[1];
-    if (action) return { tool: 'browser', args: browserArgs(action[1], rec(value(a))) };
+    const ours = poneyTool(arg(i, 'toolname') ?? '', rec(value(a)));
+    if (ours) return ours;
   }
   if (n === 'generate_image') return { tool: 'image', args: { path: (arg(i, 'imagename') ?? arg(i, 'prompt') ?? '').slice(0, 120) } };
   const detail = Object.values(i).map(value).find(isString) ?? '';

@@ -18,6 +18,7 @@ import DOMPurify from '../../node_modules/dompurify/dist/purify.es.mjs';
 import type { Api } from '../preload.cts';
 import { isGithub, repoName } from '../remote-url.ts';
 import { browserUrl } from '../browser-url.ts';
+import { findNotebook, isNotebookSite, notebookId, NOTEBOOK_HOME, notebookUrl } from '../notebooks.ts';
 import { bareUrl, noteVisit, rankFiles, suggest, type Suggestion, type VisitedPage } from './suggest.ts';
 import type { RemotesStatus } from '../ipc.ts';
 import type { AntigravityStatus, AppAlert, Attached, ClaudeAccount, ClaudeStatus, FileStates, ListedSkill, ModelGroup, OpeningApps, SessionApproval, SessionEvent, SessionView, SystemPromptView } from '../ipc.ts';
@@ -25,7 +26,7 @@ import type { TorStatus } from '../agent/tor.ts';
 import type { GitFile, GitRepoStatus } from '../git.ts';
 import type { ViewedFile } from '../files.ts';
 import { errorMessage, isRecord, isStringArray, list, num, rec, str } from '../unknown.ts';
-import type { AgentEvent, Choice, ContextStats, ConversationPair, Viewing, ConversationSummary, Effort, EngineName, EventOf, PlanTask, ProjectIcon, Provider, ProviderType, PublicSettings, AskDraft, Question, QuestionAnswer, ToolArgs, TriageItem, TurnStats, ProjectScript, ProjectScripts, ScriptProcess } from '../types.ts';
+import type { AgentEvent, Choice, ContextStats, ConversationPair, Viewing, ConversationSummary, Effort, EngineName, EventOf, Notebook, PlanTask, ProjectIcon, Provider, ProviderType, PublicSettings, AskDraft, Question, QuestionAnswer, ToolArgs, TriageItem, TurnStats, ProjectScript, ProjectScripts, ScriptProcess } from '../types.ts';
 
 declare global {
   interface Window {
@@ -1393,6 +1394,7 @@ closeOnOutside($<HTMLDialogElement>('projectDialog'));
 const showSettingsPage = navDialog(settingsDialog);
 async function openSettings(page?: string) {
   changeRemotes(window.api.remotesStatus);
+  void showKnowledge();
   if (page) showSettingsPage(page);
   const drawn = renderProviders();
   refreshModels(); // (a server started or stopped since)
@@ -1835,6 +1837,7 @@ const EDIT_FIELDS: Record<string, [key: string, label: string, multiline?: boole
   search: [['query', 'Recherche'], ['pattern', 'Motif de fichiers'], ['path', 'Dossier']],
   web_search: [['query', 'Recherche']],
   fetch: [['url', 'Adresse']],
+  notebook: [['name', 'Notebook'], ['question', 'Question', true]],
   agent: [['title', 'Titre'], ['task', 'Tâche', true]],
   remember: [['note', 'Note', true]],
   forget: [['id', 'Numéro de la note']],
@@ -2927,6 +2930,7 @@ function summarize(tool: string, args: ToolArgs = {}) {
     case 'run': return args.command || '';
     case 'web_search': return args.query || '';
     case 'fetch': return args.url || '';
+    case 'notebook': return [args.name, args.question].filter(Boolean).join(' · ');
     case 'browser': return `${BROWSER_ACTIONS[args.action ?? ''] ?? args.action ?? ''} ${args.detail ?? ''}`.trim();
     case 'search': return `${args.query || args.pattern || ''}  ${args.path && args.path !== '.' ? `in ${args.path}` : ''}`;
     case 'read': return `${args.path || ''}${args.start ? `:${args.start}-${args.end || ''}` : ''}`;
@@ -3006,7 +3010,7 @@ function setThinking(el: HTMLElement, summary: string, text: string) {
   el.querySelector<HTMLElement>('.thinking-text')!.textContent = text;
 }
 
-const TOOL_LABEL: Record<string, string> = { list: 'Lister', read: 'Lire', search: 'Chercher', write: 'Écrire', edit: 'Modifier', run: 'Exécuter', web_search: 'Web', fetch: 'Page web', agent: 'Sous-agent', plan: 'Plan', remember: 'Mémoriser', forget: 'Oublier', recall: 'Retrouver', ask: 'Questions', image: 'Image', browser: 'Navigateur' };
+const TOOL_LABEL: Record<string, string> = { list: 'Lister', read: 'Lire', search: 'Chercher', write: 'Écrire', edit: 'Modifier', run: 'Exécuter', web_search: 'Web', fetch: 'Page web', agent: 'Sous-agent', plan: 'Plan', remember: 'Mémoriser', forget: 'Oublier', recall: 'Retrouver', ask: 'Questions', image: 'Image', browser: 'Navigateur', notebook: 'Notebook' };
 
 function renderDiff(diff: string) {
   const lines = diff.split('\n');
@@ -3292,8 +3296,8 @@ interface Webview extends HTMLElement {
 const browserPanel = $('browserPanel');
 const browserBody = $('browserBody');
 const browserUrlInput = $<HTMLInputElement>('browserUrl');
-/** A web page in a tab; `page` is null while it sleeps (not opened since the launch, or let go for others): shown, it loads. `agent`: opened by a harness, not kept across launches (else they pile up). */
-interface PageTab { kind: 'page'; n: number; dir: string; url: string; title: string; page: Webview | null; usedAt: number; agent?: boolean }
+/** A web page in a tab; `page` is null while it sleeps (not opened since the launch, or let go for others): shown, it loads. `agent`: opened by a harness, not kept across launches (else they pile up). `notebook`: of the knowledge base, with its own login; no harness drives it. */
+interface PageTab { kind: 'page'; n: number; dir: string; url: string; title: string; page: Webview | null; usedAt: number; agent?: boolean; notebook?: boolean }
 let pageTabs: PageTab[] = [];
 let shownPage: PageTab | null = null; // the tab the browser panel shows
 const lastPage = new Map<string, PageTab>(); // project folder -> its page shown last
@@ -3320,7 +3324,7 @@ const pageUrl = (w: Webview | undefined) => (w && ready.has(w) ? w.getURL() : w?
 let visited: VisitedPage[] = [];
 try {
   visited = list(JSON.parse(localStorage.getItem('browserHistory') ?? '[]')).map(rec).map((p) => ({ url: str(p.url), title: str(p.title), dir: str(p.dir), at: num(p.at), count: num(p.count) })).filter((p) => p.url);
-  pageTabs = list(JSON.parse(localStorage.getItem('browserTabs') ?? '[]')).map(rec).filter((t) => str(t.url)).map((t, i) => ({ kind: 'page', n: i, dir: str(t.dir), url: str(t.url), title: str(t.title), page: null, usedAt: 0 }));
+  pageTabs = list(JSON.parse(localStorage.getItem('browserTabs') ?? '[]')).map(rec).filter((t) => str(t.url)).map((t, i) => ({ kind: 'page', n: i, dir: str(t.dir), url: str(t.url), title: str(t.title), page: null, usedAt: 0, notebook: t.notebook === true }));
 } catch {}
 let keepTimer: ReturnType<typeof setTimeout> | undefined;
 function keepPages() {
@@ -3328,17 +3332,19 @@ function keepPages() {
   keepTimer = setTimeout(() => {
     try {
       localStorage.setItem('browserHistory', JSON.stringify(visited));
-      localStorage.setItem('browserTabs', JSON.stringify(pageTabs.filter((t) => !t.agent && /^https?:/.test(t.url)).map(({ dir, url, title }) => ({ dir, url, title }))));
+      localStorage.setItem('browserTabs', JSON.stringify(pageTabs.filter((t) => !t.agent && /^https?:/.test(t.url)).map(({ dir, url, title, notebook }) => ({ dir, url, title, notebook }))));
     } catch {}
   }, 300);
 }
 const isBlank = (t: PageTab) => !t.url || t.url === 'about:blank';
 const isRunning = (key: string) => Boolean(everyConversation.find((c) => c.id === key)?.running);
 /** The conversation whose harness is at work in a tab, if any. */
-const busyIn = (t: PageTab) => [...drivers].find(([key, x]) => x === t && isRunning(key))?.[0];
+const busyIn = (t: PageTab) => [...drivers].map(([key, x]) => (x === t ? askerOf(key) : '')).find((key) => key && isRunning(key));
+/** The conversation behind a key of the main process: a notebook's page has its own (see notebookKey in src/browser.ts). */
+const askerOf = (key: string) => (key.startsWith('notebook:') ? key.split(':').slice(2).join(':') : key);
 
 function newPageTab(dir: string, { url = '', beside }: { url?: string; beside?: Tab } = {}): PageTab {
-  const tab: PageTab = { kind: 'page', n: beside ? placeAfter(beside.n) : placeAfter(), dir, url, title: '', page: null, usedAt: Date.now() };
+  const tab: PageTab = { kind: 'page', n: beside ? placeAfter(beside.n) : placeAfter(), dir, url, title: '', page: null, usedAt: Date.now(), notebook: isNotebookSite(url) };
   pageTabs.push(tab);
   return tab;
 }
@@ -3348,7 +3354,7 @@ function wake(tab: PageTab): Webview {
   tab.usedAt = Date.now();
   if (tab.page) return tab.page;
   const page = document.createElement('webview') as Webview;
-  page.setAttribute('partition', 'persist:browser');
+  page.setAttribute('partition', tab.notebook ? 'persist:notebooks' : 'persist:browser'); // (the harnesses have no access to the first)
   page.setAttribute('plugins', ''); // (Chromium's PDF viewer)
   page.setAttribute('allowpopups', ''); // (asked of the main process, which denies the window: the page opens in a tab)
   page.setAttribute('src', tab.url || 'about:blank');
@@ -3450,13 +3456,28 @@ function openBrowser({ url }: { url?: string } = {}) {
 }
 /** An address in a tab of its own (the one shown, if it is blank). */
 function openPage(url: string, { dir = panelDir(), beside, behind = false }: { dir?: string; beside?: Tab; behind?: boolean } = {}) {
-  const blank = !beside && shownPage?.dir === dir && isBlank(shownPage) ? shownPage : null;
+  const empty = !beside && shownPage?.dir === dir && isBlank(shownPage) ? shownPage : null;
+  const id = isNotebookSite(url) ? notebookId(url) : null;
+  const open = id && notebookTab(id, dir);
+  if (open) return showPage(open);
+  const blank = isNotebookSite(url) ? null : empty;
   const tab = blank ?? newPageTab(dir, { url, beside });
   if (blank) loadInPage(wake(blank), url);
-  if (!behind) return showPage(tab);
+  if (!behind) {
+    showPage(tab);
+    if (empty && empty !== tab) closeTab(empty); // (a notebook has another login: another tab takes its place)
+    return;
+  }
   wake(tab);
   keepPages();
   renderTabs();
+}
+
+/** The tab of a notebook in a project. */
+const notebookTab = (id: string, dir: string) => pageTabs.find((t) => t.notebook && t.dir === dir && notebookId(t.url) === id);
+/** A notebook of the knowledge base, by the name an agent gave it, in the side panel. */
+function openNotebook(name?: string) {
+  try { openPage(notebookUrl(findNotebook(settings.config.notebooks, name).id), { dir: activeDir() }); } catch {} // (taken out of the knowledge base since)
 }
 
 /** The panel on a page's tab. `typing`: a blank one, asked for by the user, puts the cursor in the address bar. */
@@ -3510,7 +3531,7 @@ function drive(key: string, tab: PageTab) {
 /** A message sent with a page of the project in view: that page is the one the harness is asked about. */
 function driveShownTab() {
   const key = sessionOf(pane);
-  if (!key || !shownPage || !browserShown() || shownPage.dir !== activeDir()) return;
+  if (!key || !shownPage || shownPage.notebook || !browserShown() || shownPage.dir !== activeDir()) return;
   const other = busyIn(shownPage);
   if (!other || other === key) drive(key, shownPage);
 }
@@ -3546,11 +3567,17 @@ for (const id of ['viewer', 'agentPanel', 'diffPanel', 'livePanel']) browserMake
 // A harness needs a page (made here, parked if the panel is closed): the tab it drives, else the project's last one
 // if no other conversation drives it, else a new one.
 window.api.onBrowserEnsure((key) => {
-  const shown = shownPanes().find((p) => sessionOf(p) === key);
-  const dir = shown ? inPane(shown, activeDir) : everyConversation.find((c) => c.id === key)?.workspace ?? '';
+  const asker = askerOf(key);
+  const shown = shownPanes().find((p) => sessionOf(p) === asker);
+  const dir = shown ? inPane(shown, activeDir) : everyConversation.find((c) => c.id === asker)?.workspace ?? panelDir();
+  if (asker !== key) { // (a notebook of the knowledge base: its tab in this project)
+    const id = key.split(':')[1];
+    drive(key, notebookTab(id, dir) ?? newPageTab(dir, { url: notebookUrl(id) }));
+    return renderTabs();
+  }
   const own = drivers.get(key);
   const last = lastPage.get(dir);
-  const free = last && pageTabs.includes(last) && ![...drivers].some(([k, t]) => t === last && k !== key);
+  const free = last && !last.notebook && pageTabs.includes(last) && ![...drivers].some(([k, t]) => t === last && k !== key);
   let tab = own && pageTabs.includes(own) ? own : free ? last : undefined;
   if (!tab) {
     tab = newPageTab(dir);
@@ -3564,7 +3591,7 @@ window.api.onBrowserUsed(({ key }) => {
   if (!tab) return;
   if (browserShown() && shownPage === tab) return renderBrowserHead();
   // (its conversation in view, and no other panel open: the user sees it work)
-  const inView = shownPanes().some((p) => sessionOf(p) === key);
+  const inView = shownPanes().some((p) => sessionOf(p) === askerOf(key));
   const panelOpen = browserShown() || ['viewer', 'agentPanel', 'diffPanel', 'livePanel'].some((id) => !$(id).classList.contains('hidden'));
   if (inView && !panelOpen) showPage(tab);
 });
@@ -3771,6 +3798,11 @@ function onEvent(ev: SessionEvent) {
         summaryEl.title = 'Ouvrir dans le visualiseur';
         summaryEl.onclick = (e) => { e.stopPropagation(); openFile(String(ev.args?.path).trim()); };
       }
+      if (ev.tool === 'notebook') {
+        summaryEl.classList.add('link');
+        summaryEl.title = 'Voir le notebook dans le panneau latéral';
+        summaryEl.onclick = (e) => { e.stopPropagation(); openNotebook(ev.args?.name); };
+      }
       // (selecting text in the head, e.g. a long command, does not close the card)
       card.querySelector<HTMLElement>('.card-head')!.onclick = () => !getSelection()?.toString() && card.classList.toggle('open');
       if (ev.tool === 'run' || ev.tool === 'ask') {
@@ -3828,6 +3860,8 @@ function onEvent(ev: SessionEvent) {
         const added = (ev.diff.match(/^\+(?!\+\+)/gm) || []).length;
         const removed = (ev.diff.match(/^-(?!--)/gm) || []).length;
         card.querySelector<HTMLElement>('.card-head')!.insertAdjacentHTML('beforeend', `<span class="tag">+${added} −${removed}</span>`);
+      } else if (card.dataset.tool === 'notebook' && ev.ok) {
+        body.innerHTML = `<div class="notebook-answer">${markdown(ev.output || '')}</div>`;
       } else {
         body.innerHTML = `<pre class="out">${esc(ev.output)}</pre>`;
       }
@@ -6847,6 +6881,104 @@ for (const id of ['tokenUrl', 'tokenValue', 'tokenUser']) $<HTMLInputElement>(id
 });
 settingsDialog.addEventListener('close', () => { $<HTMLInputElement>('tokenValue').value = ''; });
 
+// ---------- the knowledge base: the notebooks the agents can question ----------
+const notebookNotes = new Map<string, { ok: boolean; text: string }>(); // id -> what its last check said
+let editedNotebook: string | null = null; // the one whose fields are in the form
+async function showKnowledge() {
+  const signedIn = await window.api.notebooksSignedIn().catch(() => false);
+  $('knowledgeState').textContent = signedIn ? 'Connecté à Google.' : 'Pas encore connecté à Google.';
+  $('knowledgeSignIn').classList.toggle('hidden', signedIn);
+  $('knowledgeSignOut').classList.toggle('hidden', !signedIn);
+  $('knowledgeTor').classList.toggle('hidden', !settings.config.torEnabled);
+  const rows = settings.config.notebooks.map((n) => {
+    const row = div('token-row notebook-row');
+    row.innerHTML = '<div class="notebook-text"><div class="notebook-name"></div><div class="notebook-about muted"></div><div class="notebook-note"></div></div><button type="button" class="ghost" data-do="open">Ouvrir</button><button type="button" class="ghost" data-do="edit">Modifier</button><button type="button" class="ghost" data-do="remove">Retirer</button>';
+    row.querySelector<HTMLElement>('.notebook-name')!.textContent = n.name;
+    row.querySelector<HTMLElement>('.notebook-about')!.textContent = n.about || 'Sans description : l’agent ne sait que son nom.';
+    const note = notebookNotes.get(n.id);
+    const noteEl = row.querySelector<HTMLElement>('.notebook-note')!;
+    noteEl.textContent = note?.text ?? '';
+    noteEl.classList.toggle('bad', note?.ok === false);
+    const on = (name: string, fn: () => void) => { row.querySelector<HTMLButtonElement>(`[data-do="${name}"]`)!.onclick = fn; };
+    on('open', () => { settingsDialog.close(); openPage(notebookUrl(n.id)); });
+    on('edit', () => editNotebook(n));
+    on('remove', () => {
+      if (!confirm(`Retirer « ${n.name} » de la base de connaissances ? Le notebook reste dans votre compte Google.`)) return;
+      if (editedNotebook === n.id) editNotebook(null);
+      void saveNotebooks(settings.config.notebooks.filter((x) => x.id !== n.id));
+    });
+    return row;
+  });
+  $('notebookList').replaceChildren(...(rows.length ? rows : [div('token-row muted', 'Aucun notebook : les agents n’ont pas encore d’outil pour en interroger.')]));
+}
+async function saveNotebooks(notebooks: Notebook[]) {
+  settings = await window.api.setConfig({ notebooks });
+  await showKnowledge();
+}
+function editNotebook(n: Notebook | null) {
+  editedNotebook = n?.id ?? null;
+  $<HTMLInputElement>('notebookLink').value = n ? notebookUrl(n.id) : '';
+  $<HTMLInputElement>('notebookLink').disabled = Boolean(n);
+  $<HTMLInputElement>('notebookName').value = n?.name ?? '';
+  $<HTMLInputElement>('notebookAbout').value = n?.about ?? '';
+  $('notebookAdd').textContent = n ? 'Enregistrer' : 'Ajouter le notebook';
+  $('notebookCancel').classList.toggle('hidden', !n);
+  $('knowledgeError').textContent = '';
+  if (n) $<HTMLInputElement>('notebookName').focus();
+}
+async function addNotebook() {
+  const value = (id: string) => $<HTMLInputElement>(id).value.trim();
+  const id = notebookId(value('notebookLink'));
+  const others = settings.config.notebooks.filter((n) => n.id !== editedNotebook);
+  const fail = (text: string) => { $('knowledgeError').textContent = text; };
+  if (!id) return fail('Collez le lien d’un notebook : https://notebook.google.com/notebook/…');
+  if (others.some((n) => n.id === id)) return fail('Ce notebook est déjà dans la base de connaissances.');
+  const name = value('notebookName');
+  if (name && others.some((n) => n.name.toLowerCase() === name.toLowerCase())) return fail('Un autre notebook porte déjà ce nom : les agents les distinguent par leur nom.');
+  const entry = { id, name, about: value('notebookAbout') };
+  const known = editedNotebook !== null;
+  editNotebook(null);
+  await saveNotebooks(known ? settings.config.notebooks.map((n) => (n.id === id ? { ...entry, name: name || n.name } : n)) : [...settings.config.notebooks, entry]);
+  if (!known) await checkNotebook(id, !name);
+}
+/** Opens the notebook, to say at once whether the agents will reach it; `rename`: it takes its title as its name. */
+async function checkNotebook(id: string, rename: boolean) {
+  if (!await window.api.notebooksSignedIn().catch(() => false)) {
+    notebookNotes.set(id, { ok: false, text: 'Connectez-vous à Google pour que les agents puissent l’interroger.' });
+    return showKnowledge();
+  }
+  notebookNotes.set(id, { ok: true, text: 'Vérification de l’accès…' });
+  void showKnowledge();
+  try {
+    const title = await window.api.notebooksCheck(id);
+    notebookNotes.set(id, { ok: true, text: 'Accès vérifié.' });
+    const taken = settings.config.notebooks.some((n) => n.id !== id && n.name.toLowerCase() === title.toLowerCase());
+    if (rename && title) return await saveNotebooks(settings.config.notebooks.map((n) => (n.id === id ? { ...n, name: taken ? `${title} (2)` : title } : n)));
+  } catch {
+    notebookNotes.set(id, { ok: false, text: 'Ce notebook ne s’ouvre pas avec le compte connecté. « Ouvrir » montre ce qu’en dit Google.' });
+  }
+  await showKnowledge();
+}
+$('notebookAdd').onclick = () => void addNotebook();
+$('notebookCancel').onclick = () => editNotebook(null);
+for (const id of ['notebookLink', 'notebookName', 'notebookAbout']) $(id).addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault(); // (not the settings' form)
+  void addNotebook();
+});
+$('knowledgeSignIn').onclick = () => {
+  settingsDialog.close();
+  openPage(`${NOTEBOOK_HOME}login?continue=${NOTEBOOK_HOME}`);
+};
+$('knowledgeSignOut').onclick = async () => {
+  if (!confirm('Se déconnecter de Google dans Poney ? Les agents ne pourront plus interroger vos notebooks.')) return;
+  await window.api.notebooksSignOut();
+  notebookNotes.clear();
+  for (const t of pageTabs.filter((x) => x.notebook && x.page)) t.page?.reload();
+  await showKnowledge();
+};
+settingsDialog.addEventListener('close', () => editNotebook(null));
+
 // The diff of a file, in a tab of the side panel. A click replaces the project's last one, a middle click opens
 // it in a tab of its own.
 const isShownDiff = (path: string, staged: boolean) => shownDiff?.dir === viewDir() && shownDiff.staged === staged && shownDiff.path === path;
@@ -7264,7 +7396,7 @@ function takeAddress(r: Suggestion, field: HTMLInputElement, dir: string, ownTab
     return;
   }
   if (r.kind === 'tab') return void showTab(addressTabs[r.at]);
-  if (!page || ownTab) return openPage(r.url, { dir });
+  if (!page || ownTab || Boolean(page.notebook) !== isNotebookSite(r.url)) return openPage(r.url, { dir });
   loadInPage(wake(page), r.url);
   page.page?.focus();
 }

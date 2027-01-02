@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { streamChat, complete, serverContextLength } from './llm.ts';
 import { callOrigins, calledAs, liveAction, partialEditPairs, TOOLS, buildSystemPrompt, parseActions, splitThinking, formatResult, isToolEnabled, withReasoning, findRepetition, normalizeToolCalls, stripReasoning, legacyReasoningToNotes, stripChannelMarkers, toolSchemas, answerInReasoning } from './protocol.ts';
-import { executeAction, runShell, truncateMiddle, checkOldBlock, resolveInside, SCRATCH, type SharedFiles } from './tools.ts';
+import { executeAction, runShell, truncateMiddle, checkOldBlock, resolveInside, SCRATCH, type AskNotebook, type SharedFiles } from './tools.ts';
 import { changesNote, citedLines, projectSnapshot, type Snapshot } from './hints.ts';
 import { KEEP_ATTEMPTS, KEEP_RETRY, KEEP_SCHEMA, addProjectNote, fileTask, keepInstruction, keepProposed, messageStart, noteHeadings, parseKeep } from './keep.ts';
 import { remember, forget, memoryBlock, standingInstructions, instructionNote, replacedAutoNote } from './memory.ts';
@@ -50,6 +50,7 @@ interface AgentOptions {
 
 export const DEFAULT_CONFIG: Config = {
   autoSkills: true, // skills added by the app when a message calls for them
+  notebooks: [], // the knowledge base (see src/notebooks.ts)
   agyBrowser: false, // (see src/browser-bridge.ts)
   theme: 'system', // 'system' | 'light' | 'dark'
   provider: 'ollama', // 'ollama' | 'openai'
@@ -81,7 +82,7 @@ const PROJECT_NOTE_FILES = ['AGENTS.md', 'PONEY.md', 'LOCAL_CODEX.md', 'CLAUDE.m
 // Actions that only look (their result does not change while nothing changes), so not run
 // twice while their result is still in view: a read while its file is unchanged, the others
 // within the same message and while no action may have changed the files.
-const REUSABLE = new Set(['read', 'list', 'search', 'web_search', 'fetch']);
+const REUSABLE = new Set(['read', 'list', 'search', 'web_search', 'fetch', 'notebook']);
 interface DoneAction {
   at: number; // index of the message that holds its result
   marker: string; // the start of that result (gone after a compaction or a rewind: run again)
@@ -212,6 +213,7 @@ export class Agent extends EventEmitter<{ event: [AgentEvent]; sub_turn: [SubTur
   parentHistory: (Message[] | null)[];
   subSources: number;
   skillsDir: string | null;
+  askNotebook: AskNotebook | null; // the knowledge base, given by the app
   serverCtx: number | null;
   serverCtxKey: string | null;
   serverCtxAt: number;
@@ -272,6 +274,7 @@ export class Agent extends EventEmitter<{ event: [AgentEvent]; sub_turn: [SubTur
     this.serverCtx = null; // context length actually loaded on the server, if it says
     this.serverCtxKey = null;
     this.serverCtxAt = 0;
+    this.askNotebook = null;
     this.trace = false; // the events also tell what the model wrote exactly (rawText, calledAs): for the command line
   }
 
@@ -322,6 +325,7 @@ export class Agent extends EventEmitter<{ event: [AgentEvent]; sub_turn: [SubTur
       testCommand: this.config.testCommand,
       shell: this.config.shellEnabled !== false,
       web: this.config.webEnabled !== false,
+      notebooks: this.askNotebook && isToolEnabled('notebook', this.config) ? this.config.notebooks : [],
       subagents: this.config.subagentsEnabled !== false,
       parallel: this.config.parallelAgents !== false,
       subagentRole: this.role === 'sub',
@@ -812,6 +816,7 @@ export class Agent extends EventEmitter<{ event: [AgentEvent]; sub_turn: [SubTur
       approve: (req) => this.approve({ ...req, agentTitle: title }),
     });
     child.trace = this.trace;
+    child.askNotebook = this.askNotebook;
     child.serverCtx = this.serverCtx;
     child.virtualFiles = action.outputs ?? null; // the main agent's steps in full (see turnDigest)
     child.parentHistory = [...this.archives, [...this.messages]];
@@ -1696,7 +1701,7 @@ export class Agent extends EventEmitter<{ event: [AgentEvent]; sub_turn: [SubTur
             this.emit('event', { type: 'action_start', id: actId, tool: action.tool, args: action.args, calledAs: action.calledAs });
           }
           if (!isToolEnabled(action.tool, config)) {
-            const what = action.tool === 'run' ? 'Running commands' : 'Internet access';
+            const what = action.tool === 'run' ? 'Running commands' : action.tool === 'notebook' ? 'The knowledge base' : 'Internet access';
             this.emit('event', { type: 'action_end', id: actId, ok: false, output: 'Outil désactivé dans les réglages.', meta: {} });
             results.push(formatResult(action.tool, {}, `${what} is disabled by the user. Do not use <${action.tool}>. Continue without it.`));
             continue;
@@ -1818,6 +1823,7 @@ export class Agent extends EventEmitter<{ event: [AgentEvent]; sub_turn: [SubTur
             readVersions: this.readVersions,
             virtualFiles: this.virtualFiles,
             scratch: this.scratch,
+            askNotebook: this.askNotebook,
             onOutput: (t) => this.emit('event', { type: 'action_output', id: actId, text: t }),
           });
           this.emit('event', { type: 'action_end', id: actId, ok: r.ok, output: r.output, diff: r.diff, meta: r.meta });

@@ -14,7 +14,8 @@
 // stripped, and a missing closing tag is tolerated for body-less tools.
 
 import { isRecord, list, parseJson, rec } from '../unknown.ts';
-import type { Config, ParsedAction, ToolArgs, ToolSchema } from '../types.ts';
+import { describeNotebooks } from '../notebooks.ts';
+import type { Config, Notebook, ParsedAction, ToolArgs, ToolSchema } from '../types.ts';
 
 interface ToolSpec {
   args: string[];
@@ -38,6 +39,8 @@ export const TOOLS: Record<string, ToolSpec> = {
   run: { args: ['timeout'], bodyArg: 'command', needsBody: true, observes: true },
   web_search: { args: ['query'], bodyArg: 'query', needsBody: false, observes: true },
   fetch: { args: ['url'], bodyArg: 'url', needsBody: false, observes: true },
+  // Asks a notebook of the knowledge base (see src/notebooks.ts).
+  notebook: { args: ['name'], bodyArg: 'question', needsBody: true, observes: true },
   // Delegates a task to a sub-agent. Consecutive <agent> tags run at the same time.
   agent: { args: ['title'], bodyArg: 'task', needsBody: true, observes: true },
   // The task list (see plan.ts). Tasks marked @agent start in sub-agents.
@@ -61,6 +64,7 @@ const ALIASES: Record<string, string> = {
   bash: 'run', shell: 'run', exec: 'run', execute: 'run', command: 'run', terminal: 'run',
   search_web: 'web_search', websearch: 'web_search', google: 'web_search',
   fetch_url: 'fetch', browse: 'fetch', open_url: 'fetch',
+  ask_notebook: 'notebook', notebook_ask: 'notebook', query_notebook: 'notebook', knowledge_base: 'notebook',
   subagent: 'agent', sub_agent: 'agent', delegate: 'agent', spawn_agent: 'agent', task: 'agent',
   memorize: 'remember', memorise: 'remember', save_memory: 'remember', add_memory: 'remember',
   search_history: 'recall', recall_history: 'recall', search_conversation: 'recall',
@@ -99,6 +103,7 @@ export function toolSchemas(config: Partial<Config> = {}, { subagentRole = false
     fn('run', 'Run a shell command (scripts, tests, installs)', { command: 'shell command' }, ['command']),
     fn('web_search', 'Search the internet', { query: 'search query' }, ['query']),
     fn('fetch', 'Read a web page', { url: 'full URL' }, ['url']),
+    fn('notebook', `Ask a question to a notebook of the user's knowledge base, which answers from its own documents:\n${describeNotebooks(config.notebooks ?? [])}`, { name: 'name of the notebook', question: 'a complete question: the notebook does not see this conversation' }, ['name', 'question']),
     fn('remember', 'Keep a short note in the memory of this conversation (goals, decisions, preferences, constraints)', { note: 'one short sentence' }, ['note']),
     fn('forget', 'Remove a note from the memory', { id: 'number of the note' }, ['id']),
     fn('recall', 'Search the earlier part of this conversation (no longer in view) for keywords', { query: 'keywords' }, ['query']),
@@ -178,11 +183,13 @@ export function toolSchemas(config: Partial<Config> = {}, { subagentRole = false
 export const TOOL_FLAGS: Record<string, 'shellEnabled' | 'webEnabled' | 'subagentsEnabled' | undefined> = { run: 'shellEnabled', web_search: 'webEnabled', fetch: 'webEnabled', agent: 'subagentsEnabled' };
 
 export function isToolEnabled(tool: string, config: Partial<Config>): boolean {
+  // (the questions go to Google: not without the web, nor beside Tor)
+  if (tool === 'notebook') return Boolean(config.notebooks?.length) && config.webEnabled !== false && !config.torEnabled;
   const flag = TOOL_FLAGS[tool];
   return !flag || config[flag] !== false;
 }
 
-export function buildSystemPrompt({ cwd, offProject = false, scratch = false, memory = true, parallel = true, platform, projectNotes, notesFile = null, testCommand, shell = true, web = true, subagents = false, subagentRole = false }: {
+export function buildSystemPrompt({ cwd, offProject = false, scratch = false, memory = true, parallel = true, platform, projectNotes, notesFile = null, testCommand, shell = true, web = true, notebooks = [], subagents = false, subagentRole = false }: {
   cwd: string;
   offProject?: boolean;
   scratch?: boolean;
@@ -194,6 +201,7 @@ export function buildSystemPrompt({ cwd, offProject = false, scratch = false, me
   testCommand?: string;
   shell?: boolean;
   web?: boolean;
+  notebooks?: Notebook[];
   subagents?: boolean;
   subagentRole?: boolean;
 }): string {
@@ -214,6 +222,7 @@ export function buildSystemPrompt({ cwd, offProject = false, scratch = false, me
     tools.push('<web_search>query</web_search>          search the internet');
     tools.push('<fetch>https://url</fetch>              read a web page');
   }
+  if (notebooks.length) tools.push(`<notebook name="${notebooks[0].name.replace(/"/g, '')}">a complete question</notebook>    ask the user's knowledge base, which answers from its documents. Notebooks:\n${describeNotebooks(notebooks)}`);
   if (memory && !subagentRole) {
     tools.push('<remember>one short fact to keep</remember>    note it in your memory of this conversation');
     tools.push('<forget>2</forget>                       remove note 2 from your memory');
@@ -486,6 +495,7 @@ function jsonToTag(name: string, a: LooseArgs = {}): string | null {
     case 'run': return `<run>${show(a.command ?? a.cmd)}</run>`;
     case 'web_search': return `<web_search>${show(a.query ?? a.q)}</web_search>`;
     case 'fetch': return `<fetch>${show(a.url)}</fetch>`;
+    case 'notebook': return `<notebook${quoteAttr('name', a.name ?? a.notebook)}>${show(a.question ?? a.query ?? a.prompt)}</notebook>`;
     case 'agent': {
       // Several sub-agents in one call (models that make one call per turn): a list of tasks.
       const tasks: unknown[] = Array.isArray(a.tasks) ? a.tasks : [a];

@@ -179,6 +179,15 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
   Node; Poney runs agy with the conversation's address in `PONEY_BROWSER_URL` and `PONEY_BROWSER_TOKEN`, so the bridge
   drives that conversation's page. Run outside Poney, the bridge has no tools. In Manuel and Plan, the browser's tools
   are allowed for each run only (`--settings` with `mcp(poney/*)`); nothing else of agy's rules changes.
+- **Knowledge base** (Réglages › Base de connaissances): Gemini Notebook (formerly NotebookLM) notebooks the agents can
+  question, each with a link, a name and a line on what it holds. Local models get a `<notebook>` tag (in the prompt only
+  when there are notebooks, the web is on and Tor is off), Claude and Antigravity a `notebook_ask` tool on the same MCP
+  server as the browser (for Antigravity, with its browser switch on). Google's API cannot question a notebook, so Poney
+  types the question in the notebook's page, a tab of the side panel, and reads the answer back in Markdown with its
+  sources; one question at a time per notebook. The Google login stays in a partition of its own
+  (`persist:notebooks`), which the harnesses' browser tools cannot reach. Passkeys do not work there: sign in another
+  way. All that depends on Google's page is in `src/notebooks.ts`; it can break when the page changes, and Google's
+  terms may restrict such use.
 
 ### The input
 

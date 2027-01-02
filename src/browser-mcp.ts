@@ -1,8 +1,10 @@
 // Poney's browser, for the harnesses that test in it (Claude, Antigravity): a small MCP server over HTTP on
 // 127.0.0.1, one address per conversation (`/mcp/<conversation>`), so each drives its own conversation's browser.
-// Stateless "streamable HTTP": every JSON-RPC request gets its answer as JSON; nothing is pushed.
+// Stateless "streamable HTTP": every JSON-RPC request gets its answer as JSON; nothing is pushed. A question to a
+// notebook can take minutes: its answer comes as a stream kept alive meanwhile, for the clients that take one.
 import http from 'node:http';
 import { randomBytes } from 'node:crypto';
+import { describeNotebooks, type Knowledge } from './notebooks.ts';
 import { errorMessage, isRecord, isString, num, parseJson, rec, str } from './unknown.ts';
 
 /** What a tool gives back, as MCP contents. */
@@ -106,6 +108,25 @@ export function browserArgs(action: string, i: Record<string, unknown>): Record<
   return { action, ...(action === 'navigate' ? { url: str(i.url) } : {}), detail };
 }
 
+/** The knowledge base as a tool, when it has notebooks: what each holds is in its description. */
+const NOTEBOOK_TOOL = 'notebook_ask';
+const notebookTool = (k: Knowledge) => ({
+  name: NOTEBOOK_TOOL,
+  description: `Ask a question to a notebook of the user's knowledge base (Gemini Notebook) and wait for its answer, which comes from the notebook's own documents, with its sources. It can take a minute. The notebooks:\n${describeNotebooks(k.notebooks())}`,
+  inputSchema: {
+    type: 'object',
+    properties: { name: { type: 'string', description: 'The name of the notebook' }, question: { type: 'string', description: 'A complete question: the notebook does not see this conversation' } },
+    required: ['name', 'question'],
+  },
+});
+
+/** A call to one of Poney's tools by a harness, as the tool and the arguments of its card; null for another name. */
+export function poneyTool(name: string, i: Record<string, unknown>): { tool: string; args: Record<string, string> } | null {
+  if (name === NOTEBOOK_TOOL) return { tool: 'notebook', args: { name: str(i.name), question: str(i.question) } };
+  const action = /^browser_(\w+)$/.exec(name);
+  return action ? { tool: 'browser', args: browserArgs(action[1], i) } : null;
+}
+
 /** The MCP server's name, as the harnesses prefix its tools (Claude: `mcp__poney__browser_navigate`). */
 export const SERVER_NAME = 'poney';
 const PROTOCOL = '2025-06-18';
@@ -114,23 +135,33 @@ const TOOL_TIMEOUT = 60_000;
 type RpcResult = { result: unknown } | { error: { code: number; message: string } };
 
 /** One JSON-RPC message for the conversation `key`; null for a notification (nothing to answer). */
-export async function handleRpc(driver: BrowserDriver, key: string, msg: unknown): Promise<Record<string, unknown> | null> {
+export async function handleRpc(driver: BrowserDriver, key: string, msg: unknown, knowledge: Knowledge | null = null, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
   const m = rec(msg);
   const method = str(m.method);
   if (!('id' in m)) return null; // (notifications/initialized and the like)
   const answer = (r: RpcResult) => ({ jsonrpc: '2.0', id: m.id, ...r });
   const params = rec(m.params);
+  const notebooks = knowledge?.notebooks().length ? knowledge : null;
   if (method === 'initialize') {
     return answer({ result: {
       protocolVersion: str(params.protocolVersion) || PROTOCOL,
       capabilities: { tools: {} },
       serverInfo: { name: SERVER_NAME, version: '1.0.0' },
-      instructions: 'The browser panel of Poney, beside this conversation: the user sees what you do there, and can select text in it. Use it to test web pages and apps (a local dev server too).',
+      instructions: 'The browser panel of Poney, beside this conversation: the user sees what you do there, and can select text in it. Use it to test web pages and apps (a local dev server too).'
+        + (notebooks ? ' The notebook tool asks the user\'s knowledge base: use it when a question is about what its notebooks hold.' : ''),
     } });
   }
   if (method === 'ping') return answer({ result: {} });
-  if (method === 'tools/list') return answer({ result: { tools: TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) } });
+  if (method === 'tools/list') return answer({ result: { tools: [...TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })), ...(notebooks ? [notebookTool(notebooks)] : [])] } });
   if (method === 'tools/call') {
+    if (notebooks && params.name === NOTEBOOK_TOOL) { // (it has its own time limit, longer)
+      const args = rec(params.arguments);
+      try {
+        return answer({ result: { content: text(await notebooks.ask(key, str(args.name), str(args.question), signal)) } });
+      } catch (e) {
+        return answer({ result: { content: text(errorMessage(e)), isError: true } });
+      }
+    }
     const tool = TOOLS.find((t) => t.name === str(params.name));
     if (!tool) return answer({ error: { code: -32602, message: `Unknown tool: ${str(params.name)}` } });
     try {
@@ -153,7 +184,7 @@ export type BrowserServer = {
 };
 
 /** Starts the server on a free port of 127.0.0.1; every request needs its token (other programs of the machine cannot drive it). */
-export async function startBrowserServer(driver: BrowserDriver, { port = 0 }: { port?: number } = {}): Promise<BrowserServer> {
+export async function startBrowserServer(driver: BrowserDriver, { port = 0, knowledge = null }: { port?: number; knowledge?: Knowledge | null } = {}): Promise<BrowserServer> {
   const token = randomBytes(24).toString('hex');
   const server = http.createServer((req, res) => {
     const reply = (status: number, body?: unknown) => {
@@ -169,6 +200,8 @@ export async function startBrowserServer(driver: BrowserDriver, { port = 0 }: { 
     if (req.method !== 'POST') return reply(405); // (no stream from the server)
     let key: string;
     try { key = decodeURIComponent(match[1]); } catch { return reply(400); }
+    const gone = new AbortController(); // (the harness stopped: what it asked stops too)
+    res.on('close', () => { if (!res.writableEnded) gone.abort(); });
     const chunks: Buffer[] = [];
     let size = 0;
     req.on('data', (c: Buffer) => {
@@ -181,7 +214,15 @@ export async function startBrowserServer(driver: BrowserDriver, { port = 0 }: { 
       try { body = parseJson(Buffer.concat(chunks).toString('utf8')); } catch { return reply(400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }); }
       const batch = Array.isArray(body);
       const items: unknown[] = Array.isArray(body) ? body : [body];
-      const answers = (await Promise.all(items.map((m) => handleRpc(driver, key, m)))).filter(isRecord);
+      const slow = items.some((m) => rec(m).method === 'tools/call' && rec(rec(m).params).name === NOTEBOOK_TOOL) && (req.headers.accept ?? '').includes('text/event-stream');
+      if (slow) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+        res.write(': waiting\n\n');
+      }
+      const alive = slow ? setInterval(() => res.write(': waiting\n\n'), 10_000) : undefined;
+      const answers = (await Promise.all(items.map((m) => handleRpc(driver, key, m, knowledge, gone.signal)))).filter(isRecord);
+      clearInterval(alive);
+      if (slow) return res.end(answers.map((a) => `event: message\ndata: ${JSON.stringify(a)}\n\n`).join(''));
       if (!answers.length) return reply(202);
       reply(200, batch ? answers : answers[0]);
     });

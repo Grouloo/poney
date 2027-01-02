@@ -1,13 +1,18 @@
 // The browser panel's pages, driven from the main process: each conversation has the tab it drives (a <webview>
 // of the window, among its project's), which the harnesses drive through src/browser-mcp.ts. Clicks and keys are real input events
 // (sendInputEvent), not page scripts: a page sees them as a user's.
-import { webContents, type WebContents } from 'electron';
+import { session, webContents, type WebContents } from 'electron';
 import type { BrowserDriver } from './browser-mcp.ts';
 import { browserUrl } from './browser-url.ts';
 import { errorMessage, rec, str } from './unknown.ts';
 
 /** The pages' partition: their cookies and logins, kept across launches, apart from the window's. */
 export const BROWSER_PARTITION = 'persist:browser';
+
+/** The knowledge base's pages have a partition of their own: signed in to Google, out of reach of the harnesses. */
+export const NOTEBOOK_PARTITION = 'persist:notebooks';
+/** The key of a notebook's page, in place of a conversation's: `notebook:<its id>:<the conversation that asks>`. */
+export const notebookKey = (id: string, conversation: string) => `notebook:${id}:${conversation}`;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const MAX_TEXT = 20_000;
@@ -83,6 +88,8 @@ export class ElectronBrowsers implements BrowserDriver {
   attach(key: string, id: number) {
     const wc = webContents.fromId(id);
     if (!wc || wc.getType() !== 'webview') return;
+    // (a harness never drives a page signed in to Google, whatever the window says)
+    if ((wc.session === session.fromPartition(NOTEBOOK_PARTITION)) !== key.startsWith('notebook:')) return;
     for (const [k, v] of this.guests) if (v === id && k !== key) this.guests.delete(k); // (one conversation drives a tab)
     this.guests.set(key, id);
     if (!this.logs.has(id)) {

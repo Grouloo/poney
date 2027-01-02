@@ -11,6 +11,8 @@ import { unifiedDiff } from './diff.ts';
 import { errorCode, errorMessage, errorName, rec } from '../unknown.ts';
 import type { Action, Config, Meta, ToolArgs } from '../types.ts';
 
+export type AskNotebook = (name: string | undefined, question: string, signal?: AbortSignal) => Promise<string>;
+
 export interface SharedFiles {
   versions: Map<string, number>;
   locks: Map<string, Promise<unknown>>;
@@ -29,6 +31,8 @@ export interface ToolContext {
   /** The conversation's private folder, seen by the model as .poney/ (see resolveInside). */
   scratch?: string | null;
   onOutput?: (text: string) => void;
+  /** Asks a notebook of the knowledge base (the app's: none from the command line). */
+  askNotebook?: AskNotebook | null;
 }
 
 export interface ToolResult {
@@ -553,6 +557,12 @@ async function fetchTool(cwd: string, args: ToolArgs, ctx: ToolContext = {}): Pr
   return { output: truncateMiddle(text, ctx.maxResultChars ?? Infinity), meta: { url, ...(proxy ? { tor: true } : {}) } };
 }
 
+async function notebookTool(cwd: string, args: ToolArgs, ctx: ToolContext = {}): Promise<ToolResult> {
+  if (!ctx.askNotebook) throw new ToolError('The knowledge base is only available in the app.');
+  const answer = await ctx.askNotebook(args.name, args.question ?? '', ctx.signal);
+  return { output: truncateMiddle(answer, ctx.maxResultChars ?? Infinity), meta: {} };
+}
+
 // ---------- several agents on the same files ----------
 // An agent and its sub-agents share a version number per file, bumped by each
 // write. Writing over a file another agent changed since this one read it is
@@ -594,7 +604,7 @@ const guarded = (impl: Tool): Tool => (cwd, args, ctx = {}) => {
   });
 };
 
-const IMPL: Record<string, Tool> = { list: listTool, read: readTool, search: searchTool, write: guarded(writeTool), edit: guarded(editTool), run: runTool, web_search: webSearchTool, fetch: fetchTool };
+const IMPL: Record<string, Tool> = { list: listTool, read: readTool, search: searchTool, write: guarded(writeTool), edit: guarded(editTool), run: runTool, web_search: webSearchTool, fetch: fetchTool, notebook: notebookTool };
 
 /** Executes an action. Never throws: errors become a failed result the model can read. */
 export async function executeAction(action: Action, ctx: ToolContext & { cwd: string }): Promise<ToolResult & { ok: boolean }> {

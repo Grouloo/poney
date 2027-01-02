@@ -11,7 +11,7 @@ import { unifiedDiff } from './diff.ts';
 import { askResult, answersText, cleanAnswers, questionsBody } from './ask.ts';
 import { soberPath, withAttachedPaths } from './attached.ts';
 import { loadSkills, skillDirs, withSkills, type Skill } from './skills.ts';
-import { SERVER_NAME as BROWSER_SERVER, browserArgs } from '../browser-mcp.ts';
+import { SERVER_NAME as BROWSER_SERVER, poneyTool } from '../browser-mcp.ts';
 import { errorMessage, isNumber, isString, list, num, parseJson, rec, str } from '../unknown.ts';
 import type { Options, PermissionMode, PermissionResult, query as sdkQuery } from '@anthropic-ai/claude-agent-sdk';
 import type { AgentEvent, Approve, Checkpoint, Question, QuestionAnswer, Choice, Config, ContextStats, Effort, Message, Plan, Steps, TaskStatus, TurnStats, ToolArgs } from '../types.ts';
@@ -299,8 +299,9 @@ export function toolView(name: string, input: unknown, cwd: string, scratch: str
     case 'Agent': case 'Task': return { tool: 'agent', args: { title: str(i.description) || 'Sous-agent', task: str(i.prompt) } };
     case 'AskUserQuestion': return { tool: 'ask', args: { body: questionsBody(claudeQuestions(i)) } };
     default: {
-      const browser = name.match(new RegExp(`^mcp__${BROWSER_SERVER}__browser_(\\w+)$`));
-      if (browser) return { tool: 'browser', args: browserArgs(browser[1], i) };
+      const prefix = `mcp__${BROWSER_SERVER}__`;
+      const ours = name.startsWith(prefix) ? poneyTool(name.slice(prefix.length), i) : null;
+      if (ours) return ours;
       const detail = Object.values(i).find(isString) ?? '';
       return { tool: name, args: { path: detail.replace(/\s+/g, ' ').slice(0, 120) } };
     }

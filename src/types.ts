@@ -12,7 +12,15 @@ export interface Message {
 export type Theme = 'system' | 'light' | 'dark';
 export type ChatFont = 'seravek' | 'system';
 
+/** A notebook of the knowledge base (Gemini Notebook), which the agents can question. */
+export interface Notebook {
+  id: string;
+  name: string;
+  about: string; // what it holds: how an agent knows to ask it
+}
+
 export interface Config {
+  notebooks: Notebook[];
   autoSkills: boolean;
   agyBrowser: boolean; // Poney's browser given to Antigravity (a server in agy's global MCP configuration)
   theme: Theme;

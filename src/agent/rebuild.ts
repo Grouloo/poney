@@ -14,6 +14,7 @@ export function actionTag(tool: string, a: ToolArgs = {}): string {
     case 'edit': return `<edit${attr('path', a.path)}>${a.body ?? ''}</edit>`;
     case 'run': return `<run>${a.command ?? ''}</run>`;
     case 'web_search': return `<web_search>${a.query ?? ''}</web_search>`;
+    case 'notebook': return `<notebook${attr('name', a.name)}>${a.question ?? ''}</notebook>`;
     case 'fetch': return `<fetch>${a.url ?? ''}</fetch>`;
     case 'search': return a.query ? `<search${attr('path', a.path)}>${a.query}</search>` : `<search${attr('pattern', a.pattern)}${attr('path', a.path)} />`;
     case 'read': return `<read${attr('path', a.path)}${attr('start', a.start)}${attr('end', a.end)} />`;

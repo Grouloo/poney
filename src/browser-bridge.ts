@@ -23,7 +23,7 @@ function alone(msg: Record<string, unknown>) {
 
 async function forward(msg: Record<string, unknown>) {
   try {
-    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${token}` }, body: JSON.stringify(msg) });
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify(msg) });
     if (res.status === 200) write(await res.json());
     else if ('id' in msg && res.status !== 202) write({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: `Poney's browser answered ${res.status}.` } });
   } catch (e) {

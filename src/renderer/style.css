@@ -931,6 +931,13 @@ img.proj-icon { width: 1.15em; height: 1.15em; object-fit: contain; vertical-ali
 .token-help { font-size: 13px; margin: 0; }
 .token-form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .token-form label:first-child { grid-column: 1 / -1; }
+.knowledge-login { align-items: center; }
+.notebook-text { flex: 1; min-width: 0; }
+.notebook-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.notebook-about, .notebook-note { font-size: 13px; }
+.notebook-note:empty { display: none; }
+.notebook-note.bad { color: var(--err); }
+.notebook-answer { padding: 4px 12px 8px; font-size: 14px; overflow-x: auto; user-select: text; }
 .git-counts { color: var(--muted); font-weight: normal; font-size: 13px; font-variant-numeric: tabular-nums; }
 .git-error { margin: -6px 2px 12px; color: var(--err); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .git-empty { padding: 14px 8px; text-align: center; font-size: 13.5px; }

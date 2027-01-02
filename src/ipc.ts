@@ -246,6 +246,9 @@ export interface Channels {
   'scripts:dismiss': [[id: number], void];
   'scripts:openUrl': [[url: string], void];
   'browser:attach': [[key: string, id: number], void];
+  'notebooks:signedIn': [[], boolean];
+  'notebooks:signOut': [[], void];
+  'notebooks:check': [[id: string], string];
   'browser:external': [[url: string], void];
   'pdf:page': [[id: number], number];
   'git:status': [[], GitRepoStatus];

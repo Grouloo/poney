@@ -23,7 +23,8 @@ import { projectFiles } from './agent/codesearch.ts';
 import { credentialEnv, gitClone, type RemoteToken, gitFileStates, gitBranches, gitSwitch, gitCreateBranch, createGithubRepo, findGh, GITHUB_TOKEN_PAGE, gitChangeRemote, githubAccount, gitStatus, gitConnect, gitDiff, gitFetch, gitRemote, gitRemoveRemote, gitSync, readyGh } from './git.ts';
 import { migrateLegacy, rebuildHistory, rebuildForAction, recapOf } from './agent/rebuild.ts';
 import { ScriptRunner, readScripts } from './scripts.ts';
-import { ElectronBrowsers, BROWSER_PARTITION } from './browser.ts';
+import { ElectronBrowsers, BROWSER_PARTITION, NOTEBOOK_PARTITION, notebookKey } from './browser.ts';
+import { Knowledge, notebooksOf } from './notebooks.ts';
 import { PDF_PARTITION, isPdfFile, pdfPage, watchPdf } from './pdf.ts';
 import { startBrowserServer, type BrowserServer } from './browser-mcp.ts';
 import { checkTor, torStatus, newCircuits, findTorProxy, requireTor, proxyEnv } from './agent/tor.ts';
@@ -252,6 +253,7 @@ class Session {
           config: settings.config,
           approve,
         }).on('event', onEvent);
+        this.agent.askNotebook = (name, question, signal) => knowledge.ask(this.key, name, question, signal);
       }
     }
     this.applyConfig();
@@ -606,6 +608,7 @@ handle('settings:get', [], () => publicSettings());
 handle('settings:setConfig', [isObject], async (patch) => {
   const agyBefore = settings.config.agyBrowser;
   settings.config = { ...settings.config, ...patch };
+  settings.config.notebooks = notebooksOf(settings.config.notebooks);
   if (settings.config.agyBrowser !== agyBefore) {
     try { await syncAgyBrowser(); } catch (e) {
       settings.config.agyBrowser = agyBefore;
@@ -1532,6 +1535,24 @@ const browsers = new ElectronBrowsers({
   ensure: (key) => send('browser:ensure', key),
   used: (key, url) => send('browser:used', { key, url }),
 });
+// The knowledge base: each notebook asked in its own page, a tab of the browser panel the window makes.
+const knowledge = new Knowledge({
+  notebooks: () => notebooksOf(settings.config.notebooks),
+  page: async (notebook, conversation) => {
+    const key = notebookKey(notebook.id, conversation);
+    const wc = await browsers.page(key);
+    browsers.used(key, wc.getURL());
+    return { run: (code) => browsers.run(wc, code), load: (url) => wc.loadURL(url).catch(() => {}) }; // (a load cut short by a redirection: looked at after)
+  },
+});
+const notebookSession = () => electronSession.fromPartition(NOTEBOOK_PARTITION);
+handle('notebooks:signedIn', [], async () => (await notebookSession().cookies.get({ url: 'https://notebook.google.com/', name: 'SID' })).length > 0);
+handle('notebooks:signOut', [], () => notebookSession().clearStorageData());
+handle('notebooks:check', [isString], (id) => {
+  const notebook = knowledge.notebooks().find((n) => n.id === id);
+  if (!notebook) throw new Error('Ce notebook n’est plus dans la base de connaissances.');
+  return knowledge.check(notebook, '');
+});
 let browserServer: BrowserServer | null = null;
 // Antigravity reads MCP servers only from its global configuration: there, a server "poney" starts the bridge
 // (src/browser-bridge.ts) with this Electron as Node; Poney gives it the conversation's address when it runs agy.
@@ -1704,7 +1725,7 @@ function createWindow() {
     prefs.contextIsolation = true;
     prefs.sandbox = true;
     if (params.partition === PDF_PARTITION && isPdfFile(params.src ?? '')) return void delete prefs.preload;
-    if (params.partition !== BROWSER_PARTITION || !/^(https?:|about:blank)/.test(params.src || 'about:blank')) return e.preventDefault();
+    if ((params.partition !== BROWSER_PARTITION && params.partition !== NOTEBOOK_PARTITION) || !/^(https?:|about:blank)/.test(params.src || 'about:blank')) return e.preventDefault();
     prefs.preload = path.join(here, 'browser-preload.cjs');
     prefs.backgroundThrottling = false; // (a harness drives it while the panel is closed)
   });
@@ -1748,7 +1769,7 @@ function createWindow() {
 /** The browser panel's pages: no permission given to the sites (camera, notifications…), new windows opened in a tab. */
 function setupBrowserPartition() {
   const pdfs = electronSession.fromPartition(PDF_PARTITION);
-  for (const ses of [electronSession.fromPartition(BROWSER_PARTITION), pdfs]) {
+  for (const ses of [electronSession.fromPartition(BROWSER_PARTITION), notebookSession(), pdfs]) {
     ses.setPermissionRequestHandler((_wc, permission, done) => done(permission === 'fullscreen' || permission === 'clipboard-sanitized-write'));
     ses.setPermissionCheckHandler((_wc, permission) => permission === 'fullscreen' || permission === 'clipboard-sanitized-write');
   }
@@ -1776,7 +1797,7 @@ function setupBrowserPartition() {
     wc.setWindowOpenHandler(({ url, disposition }) => {
       // (opened by a harness: in place, the page it drives being the one it sees)
       if (/^https?:/i.test(url)) {
-        if (browsers.driven(wc.id)) void wc.loadURL(url);
+        if (browsers.driven(wc.id) && wc.session !== notebookSession()) void wc.loadURL(url);
         else send('browser:open', { id: wc.id, url, behind: disposition === 'background-tab' });
       }
       return { action: 'deny' };
@@ -1846,7 +1867,7 @@ app.whenReady().then(() => {
   pruneOffProject();
   setupBrowserPartition();
   syncAgyBrowser().catch((e) => logError('agy browser', e));
-  startBrowserServer(browsers).then((server) => {
+  startBrowserServer(browsers, { knowledge }).then((server) => {
     browserServer = server;
     // (to drive it from a test instance: PONEY_BROWSER_DEBUG=1 prints the address and token of a conversation "<key>")
     if (process.env.PONEY_BROWSER_DEBUG) console.log('browser-mcp', JSON.stringify(server.endpoint('<key>')));

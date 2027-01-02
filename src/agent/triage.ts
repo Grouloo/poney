@@ -48,7 +48,7 @@ export const ROUTE_SOURCES: Record<TriageRoute, number> = { direct: 0, check: 1,
  * Tools that read a source (files, project, commands, web pages, earlier conversation,
  * sub-agents). Not <web_search>: it finds pages, its snippets are not pages read.
  */
-export const SOURCE_TOOLS = new Set(['read', 'search', 'list', 'run', 'fetch', 'recall', 'agent', 'plan']);
+export const SOURCE_TOOLS = new Set(['read', 'search', 'list', 'run', 'fetch', 'notebook', 'recall', 'agent', 'plan']);
 
 /**
  * The assessment calls: low temperature (the model's own, often 1.0, makes small
