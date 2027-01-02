@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import { Agent } from '../src/agent/agent.ts';
 import { toolView } from '../src/agent/antigravity.ts';
+import { NotebookAgent, notebookError } from '../src/agent/notebook.ts';
 import { buildSystemPrompt, normalizeToolCalls, parseActions, toolSchemas } from '../src/agent/protocol.ts';
 import { handleRpc, poneyTool, startBrowserServer, type BrowserDriver } from '../src/browser-mcp.ts';
 import { list, parseJson, rec, str } from '../src/unknown.ts';
 import { cfg } from './helpers.ts';
-import type { Config, Notebook } from '../src/types.ts';
+import type { AgentEvent, Config, Notebook } from '../src/types.ts';
 import { answerMarkdown, askNotebook, findNotebook, Knowledge, notebookId, notebooksOf, notebookUrl, type NotebookPage } from '../src/notebooks.ts';
 
 const ID = '1e5735b3-7868-44e5-927d-ad7f8d69d5ae';
@@ -110,6 +111,58 @@ test('two questions to one notebook go one after the other, a failed one holding
   assert.equal(a.status, 'rejected');
   assert.deepEqual(b, { status: 'fulfilled', value: 'ok' });
   assert.equal(most, 1);
+});
+
+test('stopped while it waits for its turn: it does not wait for the question before it', async () => {
+  const k = new Knowledge({ notebooks: () => [NB], page: () => new Promise(() => {}) });
+  void k.ask('c1', '', 'one');
+  const stop = new AbortController();
+  const second = k.ask('c2', '', 'two', stop.signal);
+  stop.abort();
+  await assert.rejects(second, { name: 'AbortError' });
+});
+
+// ---------- as the model of a conversation ----------
+function talk(ask: NotebookAgent['ask']) {
+  const events: AgentEvent[] = [];
+  const a = new NotebookAgent({ cwd: '/p', ask }).on('event', (e) => events.push(e));
+  a.choice = { engine: 'notebook', model: 'n1' };
+  return { a, events, types: () => events.map((e) => e.type) };
+}
+
+test('a notebook as the model: the message is asked as is, its answer shown', async () => {
+  const asked: string[] = [];
+  const { a, events, types } = talk(async (id, question) => { asked.push(`${id} ${question}`); return 'Hot [1]\n\nSources in the notebook:\n[1] Guide'; });
+  const turn = a.send('Why?', { turnId: 't1' });
+  assert.equal(a.running, true);
+  await assert.rejects(a.send('Again?'), /déjà/);
+  await turn;
+  assert.deepEqual(asked, ['n1 Why?']);
+  assert.deepEqual(types(), ['turn_start', 'assistant_start', 'model_status', 'assistant_end', 'final', 'turn_end']);
+  const end = events.find((e) => e.type === 'assistant_end');
+  assert.equal(end?.type === 'assistant_end' && end.text, 'Hot [1]\n\nSources du notebook :\n[1] Guide');
+  await a.send('And then?', { turnId: 't2' });
+  a.rewind('t2');
+  assert.deepEqual(a.messages.map((m) => m.role), ['user', 'assistant']);
+  a.rewind('t1');
+  assert.deepEqual([a.messages, a.checkpoints, a.running], [[], [], false]);
+});
+
+test('a notebook as the model: stopped or failed, the turn ends and says why, in French', async () => {
+  const stopped = talk((_id, _q, signal) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('x')))));
+  const turn = stopped.a.send('Why?');
+  stopped.a.stop();
+  await turn;
+  const last = stopped.events.at(-1);
+  assert.equal(last?.type === 'turn_end' && last.reason, 'stopped');
+  assert.ok(!stopped.types().includes('error'));
+  // (with the errors the knowledge base really gives)
+  const failed = talk((_id, q) => askNotebook(fakePage({ state: { host: 'accounts.google.com', path: '/v3/signin' } }).page, ID, q, quick));
+  await failed.a.send('Why?');
+  const error = failed.events.find((e) => e.type === 'error');
+  assert.match(error?.type === 'error' ? error.message : '', /connectez-vous dans Réglages/);
+  assert.match(notebookError('The notebook stopped before the end of its answer. What it wrote:\nHalf'), /arrêté avant la fin[\s\S]*Half$/);
+  assert.equal(failed.a.running, false);
 });
 
 // ---------- as a tool of the agents ----------

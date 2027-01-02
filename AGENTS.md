@@ -25,6 +25,7 @@ Stop only your own instance, not one the user is running. The tests use fake mod
 - `src/skills/`: built-in skills. Keep each under 1700 characters, with exact trigger phrases.
 - `src/engine/`: Poney's own inference (llama-server, the queue). `src/providers.ts`: where models come from.
 - `src/main.ts`: sessions and IPC. `src/preload.cts` must expose each new call.
+- `src/agent/notebook.ts`: a notebook of the knowledge base as a conversation's model.
 - `src/notebooks.ts`: the knowledge base (Gemini Notebook), driven through its web page.
 - `src/renderer/`: the interface.
 

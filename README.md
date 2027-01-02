@@ -179,6 +179,10 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
   Node; Poney runs agy with the conversation's address in `PONEY_BROWSER_URL` and `PONEY_BROWSER_TOKEN`, so the bridge
   drives that conversation's page. Run outside Poney, the bridge has no tools. In Manuel and Plan, the browser's tools
   are allowed for each run only (`--settings` with `mcp(poney/*)`); nothing else of agy's rules changes.
+- **A notebook as the model**: the model menu lists the knowledge base's notebooks. Each message is then asked to the
+  notebook as is and its answer shown in the chat (`src/agent/notebook.ts`): no project files, tools or skills. What was
+  said before is in the notebook's own chat at Google, one for all the conversations; going back to a message in Poney
+  does not remove anything there. "Voir le notebook" opens its page in the side panel.
 - **Knowledge base** (Réglages › Base de connaissances): Gemini Notebook (formerly NotebookLM) notebooks the agents can
   question, each with a link, a name and a line on what it holds. Local models get a `<notebook>` tag (in the prompt only
   when there are notebooks, the web is on and Tor is off), Claude and Antigravity a `notebook_ask` tool on the same MCP

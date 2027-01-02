@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadProviders, addServer, addClaudeAccount, removeProvider, updateProvider, providerOf, unavailable, modelConfig, isServer } from '../src/providers.ts';
+import { blockedChoice, loadProviders, addServer, addClaudeAccount, removeProvider, updateProvider, providerOf, unavailable, modelConfig, isServer } from '../src/providers.ts';
 import { cfg } from './helpers.ts';
 import type { Provider } from '../src/types.ts';
 
@@ -91,4 +91,13 @@ test('a provider keeps the models hidden from the menu, as a list of names', () 
   assert.deepEqual(hidden.find((p) => p.id === 'antigravity')!.hiddenModels, ['gpt-oss-120b-medium', 'claude-opus-5-5-low']);
   assert.deepEqual(updateProvider(hidden, 'antigravity', { hiddenModels: [] }).find((p) => p.id === 'antigravity')!.hiddenModels, []);
   assert.equal(list.find((p) => p.id === 'antigravity')!.hiddenModels, undefined);
+});
+
+test('a notebook as the model: it must still be in the knowledge base, and Tor off', () => {
+  const choice = { engine: 'notebook' as const, model: 'n1' };
+  const notebooks = [{ id: 'n1', name: 'Park', about: '' }];
+  assert.equal(blockedChoice([], { notebooks }, choice), null); // (no provider is needed)
+  assert.match(blockedChoice([], { notebooks: [] }, choice)!, /base de connaissances/);
+  assert.match(blockedChoice([], { notebooks, torEnabled: true }, choice)!, /Tor/);
+  assert.match(blockedChoice([], { notebooks }, { engine: 'local', provider: 'gone' })!, /supprimé/);
 });

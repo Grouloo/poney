@@ -71,6 +71,14 @@ export function unavailable(provider: Provider | undefined): string | null {
   return null;
 }
 
+/** Why a conversation cannot send with its model, or null: its provider, or its notebook of the knowledge base. */
+export function blockedChoice(providers: Provider[], config: Partial<Pick<Config, 'notebooks' | 'torEnabled'>>, choice?: Choice | null): string | null {
+  if (choice?.engine !== 'notebook') return unavailable(providerOf(providers, choice));
+  if (!config.notebooks?.some((n) => n.id === choice.model)) return 'Ce notebook n’est plus dans la base de connaissances : choisissez un autre modèle.';
+  if (config.torEnabled) return 'Les notebooks ne passent pas par Tor : désactivez-le ou choisissez un autre modèle.';
+  return null;
+}
+
 /** The config of a settings file, brought up to date. Writes nothing: saving it is the caller's choice. */
 export function savedConfig(saved: unknown): Partial<Config> {
   const file = rec(saved);

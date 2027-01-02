@@ -55,7 +55,7 @@ export interface Config {
   highContrast?: boolean;
 }
 
-export type EngineName = 'local' | 'claude' | 'antigravity';
+export type EngineName = 'local' | 'claude' | 'antigravity' | 'notebook'; // (notebook: one of the knowledge base, its id as the model)
 
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 

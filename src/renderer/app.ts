@@ -522,7 +522,8 @@ const renderChoices = () => forPanes(renderChoice);
 const LOCAL_ICON = '<svg class="engine-icon" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3" width="12" height="8" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5.5 13.5h5M8 11v2.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>';
 const CLAUDE_ICON = `<svg class="engine-icon" viewBox="0 0 16 16" aria-hidden="true"><g stroke="#d97757" stroke-width="1.5" stroke-linecap="round">${[0, 30, 60, 90, 120, 150].map((a) => `<path d="M8 1.5v13" transform="rotate(${a} 8 8)"/>`).join('')}</g></svg>`;
 const AGY_ICON = '<svg class="engine-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.2c.5 3.6 3.2 6.3 6.8 6.8-3.6.5-6.3 3.2-6.8 6.8-.5-3.6-3.2-6.3-6.8-6.8 3.6-.5 6.3-3.2 6.8-6.8z" fill="#4c8df6"/></svg>';
-const engineIcon = (engine?: string) => (engine === 'claude' ? CLAUDE_ICON : engine === 'antigravity' ? AGY_ICON : LOCAL_ICON);
+const NOTEBOOK_ICON = '<svg class="engine-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 2.5h8a1.5 1.5 0 0 1 1.5 1.5v9.5H4.8a1.3 1.3 0 0 1-1.3-1.3zM3.5 12.2a1.3 1.3 0 0 1 1.3-1.3H13M6.2 5.5h4M6.2 7.8h2.6" fill="none" stroke="#3f9d6c" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const engineIcon = (engine?: string) => (engine === 'claude' ? CLAUDE_ICON : engine === 'antigravity' ? AGY_ICON : engine === 'notebook' ? NOTEBOOK_ICON : LOCAL_ICON);
 const SERVER_ICON = '<svg class="engine-icon" viewBox="0 0 16 16" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><rect x="2.5" y="2.5" width="11" height="4.5" rx="1.2"/><rect x="2.5" y="9" width="11" height="4.5" rx="1.2"/><path d="M5 4.75h.01M5 11.25h.01"/></g></svg>';
 /** A server's app when it is known, else a server; Poney's models keep the computer. */
 const groupIcon = (g?: ModelGroup) => (g?.icon ? `<img class="engine-img" src="${esc(g.icon)}" alt="">` : g && g.provider.type !== 'poney' ? SERVER_ICON : LOCAL_ICON);
@@ -532,8 +533,11 @@ let claude: ClaudeStatus = { installed: false, accounts: [] };
 let antigravity: AntigravityStatus = { installed: false, enabled: false, models: [], error: null };
 const choice = () => settings.active?.choice ?? { engine: 'local', model: null };
 const usesClaude = () => choice().engine === 'claude';
-/** Another harness than Poney's (Claude, Antigravity): no steps, prompt, memory or compaction of Poney's. */
+/** Another harness than Poney's (Claude, Antigravity, a notebook): no steps, prompt, memory or compaction of Poney's. */
 const external = (c: Choice = choice()) => (c.engine ?? 'local') !== 'local';
+/** With a notebook of the knowledge base as the model. */
+const usesNotebook = () => choice().engine === 'notebook';
+const notebookModel = () => settings.config.notebooks.find((n) => n.id === choice().model);
 const agyModel = () => antigravity.models.find((m) => m.value === choice().model) ?? antigravity.models[0];
 /** The Claude account a choice names (the machine's when none). */
 const accountId = (c: Choice) => (c.provider === 'claude' || c.provider?.startsWith('claude-') ? c.provider : 'claude');
@@ -900,11 +904,12 @@ function renderChoice() {
   const c = choice();
   const isClaude = c.engine === 'claude';
   const isAgy = c.engine === 'antigravity';
+  const isNotebook = c.engine === 'notebook';
   const other = external(c);
   if (pane === focused) {
     // (steps and system prompt belong to Poney's harness)
     $<HTMLButtonElement>('convSettingsBtn').disabled = other;
-    $<HTMLButtonElement>('convSettingsBtn').title = other ? `Les modèles ${isAgy ? 'Antigravity' : 'Claude'} n’utilisent ni les étapes ni le prompt système de Poney` : 'Étapes et prompt système de cette conversation';
+    $<HTMLButtonElement>('convSettingsBtn').title = other ? `${isNotebook ? 'Les notebooks' : `Les modèles ${isAgy ? 'Antigravity' : 'Claude'}`} n’utilisent ni les étapes ni le prompt système de Poney` : 'Étapes et prompt système de cette conversation';
     document.body.classList.toggle('claude-focus', other);
   }
   headOf(pane)?.classList.toggle('claude', other); // (its own settings button, in a split view)
@@ -916,13 +921,19 @@ function renderChoice() {
   const account = isClaude && claude.accounts.length > 1 ? claudeAccount() : undefined;
   const modelName = isClaude ? claudeModel()?.name ?? c.model ?? 'Claude'
     : isAgy ? agyModel()?.name ?? c.model ?? 'Antigravity'
+      : isNotebook ? notebookModel()?.name ?? 'Notebook retiré'
       : group?.models.find((m) => m.id === local)?.name ?? local ?? 'aucun modèle';
   picker.querySelector<HTMLElement>('.model-name')!.textContent = account ? `${modelName} · ${accountShort(account)}` : modelName;
   picker.dataset.tip = account ? `Modèle · ${accountLabel(account)}` : 'Modèle';
   chat.classList.toggle('claude-mode', other);
   $('claudeControls').classList.toggle('hidden', !other);
   chat.querySelector<HTMLElement>('.toggles')!.classList.toggle('hidden', other);
-  if (!other) return;
+  chat.classList.toggle('notebook-mode', isNotebook);
+  $<HTMLTextAreaElement>('input').placeholder = isNotebook ? 'Posez une question à ce notebook…' : 'Décrivez une tâche… (@ pour un fichier, / pour un skill)';
+  $('notebookOpenBtn').classList.toggle('hidden', !isNotebook || !notebookModel());
+  $('modeSelect').classList.toggle('hidden', isNotebook); // (it only answers: nothing to allow)
+  if (isNotebook) $('effortSelect').classList.add('hidden');
+  if (!other || isNotebook) return;
   // (a model agy no longer lists, kept from before: its first one, which is the one shown)
   if (isAgy && c.model && antigravity.models.length && !antigravity.models.some((m) => m.value === c.model)) void setChoice({ model: antigravity.models[0].value });
   const levels = isAgy ? [] : claudeModel()?.efforts ?? []; // (Antigravity's models carry their level in their name)
@@ -952,8 +963,8 @@ function openModelMenu() {
   const row = (engine: EngineName, model: string, name: string, off: boolean, group?: ModelGroup, account?: ClaudeAccount) => {
     const r = into.appendChild(document.createElement('button'));
     r.type = 'button';
-    const same = engine === 'claude' ? account?.id === accountId(c) : engine === 'antigravity' ? true : group?.provider.id === choiceProvider();
-    const current = c.model ?? (engine === 'local' ? settings.config.model : engine === 'antigravity' ? agyModel()?.value : claudeModel()?.value);
+    const same = engine === 'claude' ? account?.id === accountId(c) : engine === 'antigravity' || engine === 'notebook' ? true : group?.provider.id === choiceProvider();
+    const current = c.model ?? (engine === 'local' ? settings.config.model : engine === 'antigravity' ? agyModel()?.value : engine === 'notebook' ? undefined : claudeModel()?.value);
     r.className = `pm-row model-row${engine === c.engine && same && model === current ? ' selected' : ''}`;
     r.innerHTML = `<span class="pm-icon">${group ? groupIcon(group) : engineIcon(engine)}</span><span class="pm-name">${esc(name)}</span>`;
     r.disabled = off;
@@ -963,6 +974,7 @@ function openModelMenu() {
       const m = account?.models.find((x) => x.value === model);
       setChoice(engine === 'claude' ? { engine, model, provider: account?.id, effort: c.effort ?? (m?.efforts.includes('high') ? 'high' : m?.efforts[0]), mode: c.mode ?? 'manual' }
         : engine === 'antigravity' ? { engine, model, provider: 'antigravity', mode: c.mode ?? 'manual' }
+          : engine === 'notebook' ? { engine, model, provider: undefined }
           : { engine, model, provider: group?.provider.id });
     };
   };
@@ -972,14 +984,14 @@ function openModelMenu() {
     const head = menu.appendChild(document.createElement('button'));
     head.type = 'button';
     head.className = `model-sep${foldedModels.has(key) ? ' folded' : ''}`;
-    head.innerHTML = `${CHEVRON}<span></span><span class="model-sep-settings" role="button" data-tip="Réglages de ce fournisseur" aria-label="Réglages de ce fournisseur">${GEAR_ICON}</span>`;
+    head.innerHTML = `${CHEVRON}<span></span><span class="model-sep-settings" role="button" data-tip="${key === 'notebook' ? 'Réglages de la base de connaissances' : 'Réglages de ce fournisseur'}" aria-label="Réglages">${GEAR_ICON}</span>`;
     head.querySelector('span')!.textContent = text;
     into = menu.appendChild(div(`model-group${foldedModels.has(key) ? ' hidden' : ''}`));
     const group = into;
     head.onclick = (e) => {
       if (e.target instanceof Element && e.target.closest('.model-sep-settings')) {
         closeModelMenu();
-        void openProviderSettings(key);
+        void (key === 'notebook' ? openSettings('knowledge') : openProviderSettings(key));
         return;
       }
       if (foldedModels.has(key)) foldedModels.delete(key); else foldedModels.add(key);
@@ -1014,6 +1026,12 @@ function openModelMenu() {
     if (several) label('Antigravity', 'antigravity');
     for (const m of antigravity.models) if (!hiddenModel('antigravity', m.value) || (c.engine === 'antigravity' && m.value === agyModel()?.value)) row('antigravity', m.value, m.name, Boolean(started) && c.engine !== 'antigravity');
     if (antigravity.error) into.appendChild(div('pm-row muted', `<span class="pm-icon">${AGY_ICON}</span><span class="pm-name">${esc(antigravity.error)}</span>`));
+    into = menu;
+  }
+  // The notebooks of the knowledge base: each message is asked to the one chosen.
+  if (settings.config.notebooks.length) {
+    label('Base de connaissances', 'notebook');
+    for (const n of settings.config.notebooks) row('notebook', n.id, n.name, Boolean(started) && c.engine !== 'notebook');
     into = menu;
   }
   fitBelowBar(menu, $<HTMLButtonElement>('modelPicker'));
@@ -1770,7 +1788,7 @@ function startEditMessage(m: HTMLElement, turnId: string, text: string) {
   m.classList.add('editing');
   const editor = div('msg-editor');
   editor.innerHTML = `<textarea rows="3"></textarea>
-    <p class="edit-note">Les messages qui suivent seront supprimés de la conversation. Les fichiers déjà modifiés par l’agent ne sont pas restaurés.${choice().engine === 'antigravity' ? ' Antigravity reprendra dans une nouvelle conversation, avec le récit des échanges précédents.' : ''}</p>
+    <p class="edit-note">Les messages qui suivent seront supprimés de la conversation. ${usesNotebook() ? 'Le notebook, lui, garde ces échanges dans sa discussion.' : 'Les fichiers déjà modifiés par l’agent ne sont pas restaurés.'}${choice().engine === 'antigravity' ? ' Antigravity reprendra dans une nouvelle conversation, avec le récit des échanges précédents.' : ''}</p>
     <div class="edit-actions"><button class="ghost cancel">Annuler</button><button class="primary relaunch">Relancer</button></div>`;
   const area = editor.querySelector<HTMLTextAreaElement>('textarea')!;
   area.value = text;
@@ -2126,6 +2144,10 @@ async function submit() {
   const files = inPane(p0, attachedNow);
   const skills = inPane(p0, skillsNow);
   if (!typed && !files.length && !skills.length) return;
+  if (usesNotebook() && (files.length || skills.length)) {
+    $('status').textContent = 'Un notebook ne lit que ses propres sources : retirez les fichiers et les skills joints.';
+    return;
+  }
   // (named at the end of the message: the skills by /name, the files by the path the agent reads)
   const text = joinMessage(typed, skills.map((x) => x.name), files.map((f) => f.ref));
   if (!activeDir()) {
@@ -2838,10 +2860,12 @@ function quoteText(text: string, from = '') {
 const fmtSession = (p: number) => (p < 0.05 ? '< 0,1 %' : `+${fmtNum(p, Number.isInteger(p) || p >= 10 ? 0 : 1)} %`);
 
 function formatStats(s: TurnStats) {
+  if (!s.tokens && !s.exact) return fmtDuration(s.totalMs); // (not counted: a notebook)
   return [fmtDuration(s.totalMs), `${s.exact ? '' : '≈'}${s.tokens} tokens`, s.session === undefined ? '' : `${fmtSession(s.session)} de session`, `${fmtNum(s.tps ?? 0)} tok/s`].filter(Boolean).join(' · ');
 }
 
 function statsDetails(s: TurnStats) {
+  if (!s.tokens && !s.exact) return `Durée totale de la réponse : ${fmtDuration(s.totalMs)}`;
   return [
     `Durée totale de la réponse : ${fmtDuration(s.totalMs)} (${s.steps} appel${s.steps > 1 ? 's' : ''} au modèle, outils compris)`,
     `Génération : ${fmtDuration(s.genMs)} pour ${s.tokens} tokens${s.exact ? '' : ' (en partie estimés : le flux est arrêté après chaque action)'}`,
@@ -3591,7 +3615,8 @@ window.api.onBrowserUsed(({ key }) => {
   if (!tab) return;
   if (browserShown() && shownPage === tab) return renderBrowserHead();
   // (its conversation in view, and no other panel open: the user sees it work)
-  const inView = shownPanes().some((p) => sessionOf(p) === askerOf(key));
+  // (a notebook as the conversation's model answers in the chat: its page opens on request only)
+  const inView = shownPanes().some((p) => sessionOf(p) === askerOf(key) && !(key !== askerOf(key) && inPane(p, usesNotebook)));
   const panelOpen = browserShown() || ['viewer', 'agentPanel', 'diffPanel', 'livePanel'].some((id) => !$(id).classList.contains('hidden'));
   if (inView && !panelOpen) showPage(tab);
 });
@@ -5401,8 +5426,8 @@ function conversationItem(c: ConversationSummary, current: string | null) {
   project.innerHTML = `${projectGlyph(projectOf(c))} ${esc(projectLabel(projectOf(c) || ''))}`;
   project.title = c.offProject ? 'Conversation sans dossier de projet' : c.workspace || '';
   const group = modelGroups.find((g) => g.provider.id === (c.provider ?? firstServer()));
-  li.querySelector<HTMLElement>('.card-engine')!.innerHTML = c.engine === 'claude' || c.engine === 'antigravity' ? engineIcon(c.engine) : groupIcon(group);
-  li.querySelector<HTMLElement>('.card-engine')!.title = c.engine === 'claude' ? 'Modèle Claude' : c.engine === 'antigravity' ? 'Modèle Antigravity' : group?.name ? `Modèle ${group.name}` : 'Modèle local';
+  li.querySelector<HTMLElement>('.card-engine')!.innerHTML = c.engine && c.engine !== 'local' ? engineIcon(c.engine) : groupIcon(group);
+  li.querySelector<HTMLElement>('.card-engine')!.title = c.engine === 'claude' ? 'Modèle Claude' : c.engine === 'antigravity' ? 'Modèle Antigravity' : c.engine === 'notebook' ? 'Base de connaissances' : group?.name ? `Modèle ${group.name}` : 'Modèle local';
   const when = li.querySelector<HTMLElement>('.when')!;
   if (category(c) === 'busy' && c.workingSince) {
     when.dataset.since = String(c.workingSince);
@@ -6913,6 +6938,7 @@ async function showKnowledge() {
 }
 async function saveNotebooks(notebooks: Notebook[]) {
   settings = await window.api.setConfig({ notebooks });
+  renderSettings(); // (the one chosen as a model: renamed, or taken out)
   await showKnowledge();
 }
 function editNotebook(n: Notebook | null) {
@@ -8090,6 +8116,7 @@ function bindPane(p: Pane) {
   $<HTMLSelectElement>('effortSelect').addEventListener('change', (e) => setChoice({ effort: (e.target as HTMLInputElement).value as Effort }));
   $<HTMLSelectElement>('modeSelect').addEventListener('change', (e) => setChoice({ mode: (e.target as HTMLInputElement).value }));
 
+  $<HTMLButtonElement>('notebookOpenBtn').onclick = () => { const n = notebookModel(); if (n) openPage(notebookUrl(n.id), { dir: activeDir() }); };
   $<HTMLButtonElement>('modelPicker').onclick = async (e) => {
     e.stopPropagation();
     if (!$('modelMenu').classList.contains('hidden')) return closeModelMenu();
@@ -8134,6 +8161,8 @@ function bindPane(p: Pane) {
     if (images.length) {
       e.preventDefault();
       void attach(p, () => Promise.all(images.map(async (f) => window.api.attachData(pastedName(f), new Uint8Array(await f.arrayBuffer())))));
+    } else if (usesNotebook()) {
+      return; // (it reads no file: pasted as is)
     } else if (text.length > LONG_PASTE || text.split('\n').length > LONG_PASTE_LINES) {
       e.preventDefault();
       void attach(p, async () => [await window.api.attachData(`texte collé ${stamp()}.${/^\s*[[{]/.test(text) ? 'json' : 'txt'}`, text)]);

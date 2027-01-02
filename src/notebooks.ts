@@ -123,6 +123,7 @@ const ANSWER = `(() => {
 
 // ---------- its answer, in Markdown ----------
 
+export const SOURCES_TITLE = 'Sources in the notebook:';
 /** The answer's tree (see ANSWER) in Markdown, the sources it refers to listed at the end. */
 export function answerMarkdown(tree: unknown): string {
   const sources = new Map<string, string>();
@@ -189,7 +190,7 @@ export function answerMarkdown(tree: unknown): string {
   };
   const text = blocks(list(tree)).join('\n\n');
   const named = [...sources].filter(([, from]) => from);
-  return named.length ? `${text}\n\nSources in the notebook:\n${named.map(([n, from]) => `[${n}] ${from}`).join('\n')}` : text;
+  return named.length ? `${text}\n\n${SOURCES_TITLE}\n${named.map(([n, from]) => `[${n}] ${from}`).join('\n')}` : text;
 }
 
 // ---------- asking ----------
@@ -271,10 +272,19 @@ export class Knowledge {
     const notebook = findNotebook(this.notebooks(), name);
     const text = question.trim();
     if (!text) throw new Error('Empty question.');
-    return this.inTurn(notebook, async () => {
+    const answer = this.inTurn(notebook, async () => {
       if (signal?.aborted) throw aborted();
       return askNotebook(await this.page(notebook, conversation), notebook.id, text, { signal });
     });
+    if (!signal) return answer;
+    // (stopped while another question to this notebook is being answered: it does not wait for its turn)
+    let stop = () => {};
+    const stopped = new Promise<never>((_, reject) => {
+      stop = () => reject(aborted());
+      if (signal.aborted) stop();
+      else signal.addEventListener('abort', stop, { once: true });
+    });
+    return Promise.race([answer, stopped]).finally(() => signal.removeEventListener('abort', stop));
   }
 
   /** Opens it, to check that the login gives access to it: its title. */

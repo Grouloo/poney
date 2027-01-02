@@ -14,7 +14,7 @@ import { ModelEngine } from './engine/engine.ts';
 import { ENGINE_BUILD, engineSupported, installEngine, installedEngine } from './engine/install.ts';
 import { scanModels, sameModelFile } from './engine/models.ts';
 import type { LocalModel } from './types.ts';
-import { addClaudeAccount, addServer, CLAUDE, claudeAccountOf, loadProviders, modelConfig, providerOf, removeProvider, savedConfig, unavailable, updateProvider } from './providers.ts';
+import { blockedChoice, addClaudeAccount, addServer, CLAUDE, claudeAccountOf, loadProviders, modelConfig, providerOf, removeProvider, savedConfig, unavailable, updateProvider } from './providers.ts';
 import { ConversationStore, moveAppData } from './conversations.ts';
 import { isGithub, tokenUrl } from './remote-url.ts';
 import { appsToOpen, bringInto, freeName, imagePath, listDir, openWith, readFileForViewer, readImage, type OpeningApp } from './files.ts';
@@ -25,6 +25,7 @@ import { migrateLegacy, rebuildHistory, rebuildForAction, recapOf } from './agen
 import { ScriptRunner, readScripts } from './scripts.ts';
 import { ElectronBrowsers, BROWSER_PARTITION, NOTEBOOK_PARTITION, notebookKey } from './browser.ts';
 import { Knowledge, notebooksOf } from './notebooks.ts';
+import { NotebookAgent } from './agent/notebook.ts';
 import { PDF_PARTITION, isPdfFile, pdfPage, watchPdf } from './pdf.ts';
 import { startBrowserServer, type BrowserServer } from './browser-mcp.ts';
 import { checkTor, torStatus, newCircuits, findTorProxy, requireTor, proxyEnv } from './agent/tor.ts';
@@ -183,7 +184,7 @@ class Session {
   cwd: string;
   offProject: boolean;
   conv: ConversationFile | null;
-  agent: Agent | ClaudeAgent | AntigravityAgent | null;
+  agent: Agent | ClaudeAgent | AntigravityAgent | NotebookAgent | null;
   approvals: Map<number, { req: ApprovalRequest; resolve: (answer: ApprovalAnswer) => void }>;
   saveTimer?: NodeJS.Timeout;
   partial: SessionView['partial'];
@@ -214,7 +215,7 @@ class Session {
     this.failed = conv?.failed ?? false; // its last turn ended on an error: until it is taken up again
     this.draft = conv?.draft ?? ''; // what is typed in the input, not sent
     this.askDraft = conv?.askDraft ?? null;
-    // The model of this conversation: { engine: 'local' | 'claude' | 'antigravity', model, effort, mode }.
+    // The model of this conversation: { engine: 'local' | 'claude' | 'antigravity' | 'notebook', model, effort, mode }.
     this.choice = conv ? conv.choice ?? { engine: 'local', model: null } : { ...(settings.lastChoice ?? { engine: 'local', model: null }) };
     this.workingSince = null; // when the turn under way started
     this.modelStatus = ''; // what its call waits for (the model being loaded…), for the window coming back
@@ -227,7 +228,7 @@ class Session {
   get running() { return Boolean(this.agent?.running); }
   get started() { return Boolean((this.agent?.messages ?? this.conv?.messages)?.length); }
 
-  getAgent(): Agent | ClaudeAgent | AntigravityAgent {
+  getAgent(): Agent | ClaudeAgent | AntigravityAgent | NotebookAgent {
     if (!this.cwd) throw new Error('Choisissez d’abord un dossier de projet.');
     const harness = this.choice.engine ?? 'local';
     if (!this.agent || this.agent.cwd !== this.cwd || this.agent.harness !== harness) {
@@ -243,6 +244,7 @@ class Session {
       const onEvent = (ev: AgentEvent) => this.onEvent(ev);
       if (harness === 'antigravity') this.agent = new AntigravityAgent({ cwd: this.cwd, executable: findAgy(), skillsDir: userSkills(), attachDir: scratchOf(this.key), approve }).on('event', onEvent);
       else if (harness === 'claude') this.agent = new ClaudeAgent({ cwd: this.cwd, executable: findClaude(), configDir: claudeDirOf(claudeAccountOf(this.choice)), approve, skillsDir: userSkills(), attachDir: scratchOf(this.key) }).on('event', onEvent);
+      else if (harness === 'notebook') this.agent = new NotebookAgent({ cwd: this.cwd, ask: (id, question, signal) => knowledge.ask(this.key, id, question, signal) }).on('event', onEvent);
       else {
         this.agent = new Agent({
           cwd: this.cwd,
@@ -273,6 +275,7 @@ class Session {
     if (!this.agent) return;
     const local = this.choice.engine === 'local';
     this.agent.config = { ...DEFAULT_CONFIG, ...modelConfig(settings.config, local ? providerOf(settings.providers, this.choice) : null, local ? this.choice.model : null, settings.modelContexts) };
+    if (this.agent.harness === 'notebook') this.agent.choice = this.choice;
     if (this.agent.harness === 'antigravity') {
       this.agent.choice = this.choice;
       this.agent.executable = findAgy();
@@ -551,7 +554,7 @@ const publicSettings = (s = active): PublicSettings => ({
   active: {
     offProject: Boolean(s?.offProject), cwd: (s ? s.cwd : settings.workspace) || '', session: s?.key ?? null,
     choice: s?.choice ?? { engine: 'local', model: null },
-    blocked: unavailable(providerOf(settings.providers, s?.choice ?? { engine: 'local' })),
+    blocked: blockedChoice(settings.providers, settings.config, s?.choice ?? { engine: 'local' }),
     started: Boolean(s?.started),
   },
 });
@@ -813,7 +816,7 @@ handle('agent:send', [isString, optional(isString), optional((v): v is Viewing |
   const s = current();
   const a = s.getAgent();
   if (a.running) throw new Error('L’agent est déjà en cours d’exécution.');
-  const blocked = unavailable(providerOf(settings.providers, s.choice));
+  const blocked = blockedChoice(settings.providers, settings.config, s.choice);
   if (blocked) throw new Error(blocked);
   if (!s.conv) {
     s.conv = store.create(s.cwd, text, { id: s.key, offProject: s.offProject });
@@ -1301,7 +1304,7 @@ handle('steps:set', [isObject], (steps) => {
 
 handle('prompt:get', [], async () => {
   const a = current().getAgent();
-  if (a.harness !== 'local') return null; // (the Claude and Antigravity harnesses have their own)
+  if (a.harness !== 'local') return null; // (the Claude and Antigravity harnesses have their own, a notebook none)
   return { default: await a.defaultSystemPrompt(), custom: a.systemPrompt, running: a.running };
 });
 handle('prompt:set', [orNull(isString)], async (text) => {
