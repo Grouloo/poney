@@ -211,6 +211,9 @@ HTTP reusing that cache (the SDK cuts generations after ~5 min). Other servers d
 
 ### While the agent works
 
+- **Runs of tool calls fold behind one line**: the call under way while they go on, then how many there were, by kind,
+  and how many failed (from two calls; a click unfolds them, a search opens the one it finds a text in). An approval
+  stays in view, and so do sub-agents, questions and plans (`src/renderer/tool-runs.ts`).
 - **Steps as a stepper**: reasoning, assessments, compactions and tool calls are rows of one design, an icon then a
   title, linked from icon to icon. The icon shimmers while the step runs, turns yellow while it waits for you, red
   when it failed. A click opens what it read and wrote. The app's own warnings (an assessment it could not read, an

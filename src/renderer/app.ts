@@ -13,6 +13,7 @@ import { fileIconSvg, folderIconSvg, privateFolderIconSvg } from './file-icons.t
 import { menuIconSvg, type MenuGlyph } from './menu-icons.ts';
 import { findRanges } from './find.ts';
 import { stepIconSvg } from './step-icons.ts';
+import { groupRuns, revealStep, watchRuns } from './tool-runs.ts';
 import { wordDiff, type Piece } from './word-diff.ts';
 import DOMPurify from '../../node_modules/dompurify/dist/purify.es.mjs';
 import type { Api } from '../preload.cts';
@@ -225,6 +226,7 @@ for (const p of panes) {
     if (atEnd && following.get(p.transcript) !== false) p.transcript.scrollTop = p.transcript.scrollHeight;
     update();
   }, true);
+  watchRuns(p.transcript, () => p.root.classList.contains('running')); // (before the room is measured)
   // (the room follows the answer's length, before the change is painted)
   new MutationObserver(() => { fitRoom(p.transcript); update(); }).observe(p.transcript, { childList: true, subtree: true, characterData: true });
   new ResizeObserver(() => { fitRoom(p.transcript); update(); }).observe(p.transcript);
@@ -470,6 +472,7 @@ function setRunning(v: boolean, since?: number | null) {
     chat.querySelectorAll<HTMLElement>('.plan-list li.running').forEach((li) => li.classList.replace('running', 'pending'));
     chat.querySelectorAll<HTMLElement>('.step.running:not(.subagent)').forEach((el) => el.classList.remove('running'));
   }
+  groupRuns(transcript, v);
 }
 
 // ---------- settings ----------
@@ -1953,6 +1956,7 @@ function replayTranscript(events: AgentEvent[]) {
   } finally {
     replaying = false;
   }
+  groupRuns(transcript, chat.classList.contains('running')); // (before the view is placed)
   transcript.scrollTop = transcript.scrollHeight;
   while (pasts.get(transcript)?.from && transcript.clientHeight && transcript.scrollHeight < 2 * transcript.clientHeight) addPastTurns(); // (short turns: something to scroll)
   // The side panel showed a sub-agent: shown again from the redrawn conversation, or closed.
@@ -2007,6 +2011,7 @@ function drawPastTurns() {
     el.classList.add('past');
     el.style.containIntrinsicHeight = `auto ${Math.round(40 + (answerText.get(el)?.length ?? 0) * 0.35)}px`;
   }
+  groupRuns(box, false);
   past.held.prepend(...box.childNodes);
 }
 /** Puts the turns drawn above those in the page: the view does not move. */
@@ -2723,6 +2728,7 @@ function runFind(step: number | false) {
   CSS.highlights.set('find', new Highlight(...found));
   const cur = found[foundAt];
   if (cur) {
+    revealStep(cur.startContainer); // (in a run of tool calls folded)
     CSS.highlights.set('find-current', new Highlight(cur));
     const r = cur.getBoundingClientRect();
     const box = root.getBoundingClientRect();
@@ -3803,6 +3809,7 @@ function onEvent(ev: SessionEvent) {
         view.innerHTML = '<details class="sub-task"><summary>Tâche</summary><pre></pre></details><div class="sub-log"></div><div class="sub-report"></div>';
         view.querySelector<HTMLElement>('.sub-task pre')!.textContent = ev.args?.task || '';
         agentViews.set(ev.id, view);
+        watchRuns(view.querySelector<HTMLElement>('.sub-log')!, () => card.classList.contains('running'));
         card.onclick = () => openAgentPanel(ev.id);
         onWheelClick(card, () => openAgentPanel(ev.id, { beside: true }));
         card.dataset.tool = 'agent';
@@ -3876,6 +3883,7 @@ function onEvent(ev: SessionEvent) {
           agentContext.set(ev.id, m.context);
           renderGauge(m.context, card.querySelector<HTMLElement>('.sub-gauge')!, { sub: true });
         }
+        if (view) groupRuns(view.querySelector<HTMLElement>('.sub-log')!, false);
         if (shownAgent() === ev.id) renderAgentPanelHead();
         break;
       }

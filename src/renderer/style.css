@@ -267,6 +267,16 @@ body:has(dialog[open]) .topbar { -webkit-app-region: no-drag; }
 .step.note > .card-head { cursor: default; }
 .step.note .tool { color: var(--warn); font-weight: 400; font-size: 13.5px; }
 .step.fail .tool { color: var(--err); }
+/* Tool calls that follow each other, behind one line (see tool-runs.ts). Folded, they keep their place without a height:
+   a search still finds their text. One that waits for an approval stays in view. */
+.in-run.run-folded:not(:has(.approval, .ask-wait)) { height: 0; margin-block: 0 !important; overflow: hidden !important; visibility: hidden; animation: none; }
+.in-run.run-folded:not(:has(.approval, .ask-wait)) * { visibility: hidden; transition: none; }
+.step-run:not(.open)::after { display: none; }
+.step-run .tag:empty { display: none; }
+.step-run .run-failed { color: var(--err); border-color: color-mix(in srgb, var(--err) 45%, var(--border)); }
+.step-run:not(.running) .summary { font-family: inherit; }
+.run-chev { flex: none; color: var(--muted); font-size: 16px; line-height: 1; transition: transform 0.18s ease; }
+.step-run.open .run-chev { transform: rotate(90deg); }
 @keyframes step-shimmer {
   0%, 100% { opacity: 1; filter: drop-shadow(0 0 0 transparent); }
   50% { opacity: 0.55; filter: drop-shadow(0 0 4px var(--accent-2)); }
